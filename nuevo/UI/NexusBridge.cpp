@@ -16,6 +16,7 @@
 #include "Common/Data/Format/JSONWriter.h"
 #include "Common/File/DirListing.h"
 #include "Common/File/FileUtil.h"
+#include "Common/File/VFS/SevenZipFileReader.h"
 #include "Common/Input/InputState.h"
 #include "Common/Input/KeyCodes.h"
 #include "Common/Log.h"
@@ -402,6 +403,17 @@ std::string LibraryJSON() {
 		ids.emplace_back(key, code);
 	}
 	w.pop();
+	// Todo lo que hay en la carpeta, para poder ver qué pasa si un juego no sale.
+	std::vector<File::FileInfo> all;
+	File::GetFilesInDir(GamesDir(), &all);
+	w.pushArray("files");
+	for (const auto &file : all) {
+		w.pushDict();
+		w.writeString("n", file.name);
+		w.writeFloat("bytes", file.isDirectory ? 0.0 : (double)file.size);
+		w.pop();
+	}
+	w.pop();
 	w.pushDict("saves");
 	for (const std::string &profile : ProfileIds()) {
 		w.pushDict(profile);
@@ -472,9 +484,19 @@ std::string ImportFile(const Path &file) {
 		// Se espera a que termine, para no decir que está añadido antes de tiempo.
 		auto done = std::make_shared<std::promise<std::string>>();
 		std::future<std::string> result = done->get_future();
-		RunOnUI([dest, done] {
+		ZipFileInfo info{};
+		if (extension == ".7z") {
+			std::unique_ptr<SevenZipFileReader> reader(SevenZipFileReader::Create(dest, ""));
+			if (reader) {
+				DetectArchiveContents(reader.get(), &info);
+			}
+		}
+		RunOnUI([dest, done, info] {
 			ZipFileTask task{};
 			task.fileName = dest;
+			if (info.contents != ZipFileContents::NOT_A_ZIP_FILE) {
+				task.zipFileInfo = info;  // Los .7z solo se abren si ya se sabe qué llevan dentro.
+			}
 			task.destination = GamesDir();
 			task.deleteAfter = true;
 			g_GameManager.ResetInstallError();
@@ -488,8 +510,8 @@ std::string ImportFile(const Path &file) {
 			return name + " está tardando demasiado en descomprimirse.";
 		}
 		const std::string error = result.get();
+		File::Delete(dest, true);  // El comprimido ya no hace falta, y los .7z no se borran solos.
 		if (!error.empty()) {
-			File::Delete(dest, true);
 			ERROR_LOG(Log::System, "Nexus: %s: %s", name.c_str(), error.c_str());
 			return "No se pudo sacar el juego de " + name + ". Descomprímelo en Archivos y añade lo que hay dentro.";
 		}

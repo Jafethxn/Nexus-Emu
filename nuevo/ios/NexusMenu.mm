@@ -149,6 +149,8 @@ static std::string FromJS(id value) {
 	} else if (type == "play") {
 		// Por la misma cola que el estado, para que el juego arranque con los últimos ajustes.
 		dispatch_async(_queue, ^{ Nexus::Boot(gameId, profile); });
+	} else if (type == "reload") {
+		[self sendLibrary];
 	} else if (type == "import") {
 		[self pickGames];
 	} else if (type == "delsave" || type == "delgame") {

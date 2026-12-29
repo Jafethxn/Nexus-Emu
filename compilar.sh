@@ -3,7 +3,7 @@
 set -eo pipefail
 cd "$(dirname "$0")"
 PPSSPP=0dfe44b313d0b2c54d5ec82a7502b4b6492f6910
-VERSION=v0.1.1
+VERSION=v0.1.2
 rm -rf ppsspp Payload Nexus-Emu.ipa Nexus-Emu-para-firmar.zip
 git init -q ppsspp
 (
