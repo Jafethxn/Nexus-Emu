@@ -181,23 +181,19 @@ static std::string FromJS(id value) {
 	if (urls.count == 0) {
 		return;
 	}
-	[self toast:urls.count == 1 ? @"Añadiendo el juego…" : @"Añadiendo los juegos…"];
+	[self run:@"Nexus.busy('Añadiendo… No cierres la app')"];
 	dispatch_async(_queue, ^{
 		std::string error;
-		int added = 0;
 		for (NSURL *url in urls) {
 			const std::string result = Nexus::ImportFile(Path(std::string(url.fileSystemRepresentation)));
-			if (result.empty()) {
-				added++;
-			} else {
+			if (!result.empty()) {
 				error = result;
 			}
 		}
 		dispatch_async(dispatch_get_main_queue(), ^{
-			[self toast:!error.empty() ? ToNS(error) : added == 1 ? @"Juego añadido" : [NSString stringWithFormat:@"%d juegos añadidos", added]];
+			// El menú abre el juego nuevo cuando llega la lista, o enseña el error.
+			[self run:[NSString stringWithFormat:@"Nexus.imported(%@)", [self literal:ToNS(error)]]];
 			[self sendLibrary];
-			// Los .zip se descomprimen aparte.
-			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self sendLibrary]; });
 		});
 	});
 }

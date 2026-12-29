@@ -25,7 +25,7 @@ $('#file').onchange=e=>{const f=e.target.files[0];if(!f)return;if(!fileCb){const
 /* ---------- Sonido ---------- */
 let ac;const tone=(f,t=0,d=.08,v=.05,type='sine')=>{if(!S.snd)return;try{ac??=new (window.AudioContext||webkitAudioContext)();if(ac.state==='suspended')ac.resume();const o=ac.createOscillator(),g=ac.createGain(),a=ac.currentTime+t;o.type=type;o.frequency.value=f;g.gain.setValueAtTime(0,a);g.gain.linearRampToValueAtTime(v*S.uiv/60,a+.012);g.gain.exponentialRampToValueAtTime(.0001,a+d);o.connect(g).connect(ac.destination);o.start(a);o.stop(a+d+.02)}catch{}};
 const tick=()=>tone(620,0,.05,.025),okS=()=>{tone(520);tone(780,.07,.12)},chime=()=>[[196,.3,1.6],[293.7,.7,1.5],[392,1.1,1.4],[587.3,1.5,1.5],[784,1.75,1.6]].forEach(([f,t,d])=>tone(f,t,d,.05,'triangle'));
-let toastT;const toast=m=>{const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('on'),2600)};
+let toastT;const toast=(m,ms=Math.max(2600,m.length*70))=>{const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toastT);if(ms<1e6)toastT=setTimeout(()=>t.classList.remove('on'),ms)};
 /* ---------- Aspecto ---------- */
 const nebula=()=>{const c=$('#neb'),w=c.width=256,h=c.height=144,x=c.getContext('2d'),L=me().look,im=x.createImageData(w,h);
  const g=[];for(let i=0;i<4096;i++)g[i]=Math.abs(Math.sin(i*127.1+311.7)*43758.5453)%1;
@@ -98,8 +98,10 @@ $('#me').onclick=profiles;$('#find').onclick=search;$('#add').onclick=addGame;$(
 const clock=()=>$('#clock').textContent=new Date().toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'});clock();setInterval(clock,5000);
 const bat=v=>$('#bat').innerHTML=v==null?'':`<i style="--p:${v}%"></i>${v}%`;
 navigator.getBattery?.().then(b=>{const f=()=>bat(Math.round(b.level*100));f();b.onlevelchange=f}).catch(()=>{});
-window.Nexus={setBattery:bat,setState(j){try{const o=JSON.parse(j);if(o.pr?.length)S={...S,...o};look();drawTabs();fill()}catch{}},
- setLibrary(j){const o=JSON.parse(j);games=o.games.map(g=>({...g,gb:size(g.bytes),icon:g.c==='psp'?'icono/'+encodeURIComponent(g.id):''})).sort((a,b)=>a.t.localeCompare(b.t,'es'));for(const p of S.pr)p.saves=Object.fromEntries(Object.entries(o.saves[p.id]||{}).map(([k,t])=>[k,ago(t)]));const no=!me().fav.some(f=>games.some(g=>g.id===f));if(no&&tab==='fav'&&games.length){tab=games[0].c;drawTabs()}fill(true);hints();if(!$('#set').hidden)drawSet()},
+let fresh=null;   // tras importar: el error, o '' si fue bien
+window.Nexus={setBattery:bat,busy:m=>toast(m,1e9),imported:e=>{fresh=e},setState(j){try{const o=JSON.parse(j);if(o.pr?.length)S={...S,...o};look();drawTabs();fill()}catch{}},
+ setLibrary(j){const o=JSON.parse(j),old=new Set(games.map(g=>g.id));games=o.games.map(g=>({...g,gb:size(g.bytes),icon:g.pic?'icono/'+encodeURIComponent(g.id):''})).sort((a,b)=>a.t.localeCompare(b.t,'es'));for(const p of S.pr)p.saves=Object.fromEntries(Object.entries(o.saves[p.id]||{}).map(([k,t])=>[k,ago(t)]));const no=!me().fav.some(f=>games.some(g=>g.id===f));if(no&&tab==='fav'&&games.length){tab=games[0].c;drawTabs()}fill(true);hints();if(!$('#set').hidden)drawSet();
+  if(fresh!=null){const n=games.filter(g=>!old.has(g.id)),e=fresh;fresh=null;if(n.length){if($('#dlg').open)close();setTab(n[0].c);go(list.findIndex(g=>g.id===n[0].id),true);toast(e||(n.length>1?n.length+' juegos añadidos':'Añadido a '+CON[n[0].c].n))}else toast(e||'No se encontró ningún juego en ese archivo')}},
  visible(v){document.querySelectorAll('video').forEach(x=>v?x.play().catch(()=>{}):x.pause());root.classList.toggle('away',!v)},
  start(){boot()}};
 /* ---------- Animación de entrada ---------- */

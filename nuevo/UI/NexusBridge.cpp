@@ -4,10 +4,12 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
+#include <thread>
 #include <vector>
 
 #include "Common/Data/Format/JSONReader.h"
@@ -38,6 +40,7 @@ static Path g_base;
 static std::string g_profile;
 static std::atomic<bool> g_menuVisible{};
 static std::function<void(bool)> g_listener;
+static std::shared_ptr<std::promise<std::string>> g_unpacking;  // Solo en el hilo de la interfaz.
 
 static std::mutex g_lock;  // Protege lo de abajo.
 static std::vector<std::function<void()>> g_queue;
@@ -134,7 +137,10 @@ static void RunTest() {
 			const bool ok = ReadIcon(part[2], &png);
 			printf("NEXUS icon=%d %d bytes\n", ok, (int)png.size());
 		} else if (part[1] == "import") {
-			printf("NEXUS import='%s'\n", ImportFile(Path(part[2])).c_str());
+			std::thread([file = part[2]] {
+				printf("NEXUS import %s='%s'\n", Path(file).GetFilename().c_str(), ImportFile(Path(file)).c_str());
+				fflush(stdout);
+			}).detach();
 		} else if (part[1] == "boot") {
 			Boot(part[2], part[3]);
 		} else if (part[1] == "stop") {
@@ -165,6 +171,10 @@ void Pump(ScreenManager *screenManager) {
 	}
 	for (auto &func : queue) {
 		func();
+	}
+	if (g_unpacking && g_GameManager.GetState() == GameManagerState::IDLE) {
+		g_unpacking->set_value(g_GameManager.GetInstallError());
+		g_unpacking.reset();
 	}
 #if !PPSSPP_PLATFORM(IOS)
 	RunTest();
@@ -249,19 +259,20 @@ static const char *ConsoleOf(IdentifiedFileType type, const std::string &extensi
 	if (extension == ".vpk") {
 		return "vita";
 	}
-	if (extension == ".cue" || extension == ".bin" || extension == ".img" || extension == ".chd") {
-		return "ps1";
-	}
-	return nullptr;
+	// Los de PS2 y PS3 se rechazan al añadirlos. Lo demás con forma de disco se enseña como PS1, para que
+	// ningún juego añadido se quede sin aparecer.
+	static const std::set<std::string> discs = { ".cue", ".bin", ".img", ".chd", ".iso", ".ccd", ".mds", ".mdf" };
+	return discs.count(extension) ? "ps1" : nullptr;
 }
 
 static void FindGames(const Path &dir, int depth, std::vector<File::FileInfo> *out) {
 	std::vector<File::FileInfo> files;
-	File::GetFilesInDir(dir, &files, "iso:cso:chd:pbp:vpk:cue:bin:img:");
-	std::set<std::string> cues;
+	File::GetFilesInDir(dir, &files, "iso:cso:chd:pbp:vpk:cue:bin:img:ccd:mds:mdf:");
+	std::set<std::string> sheets;  // Los archivos que describen un disco, sin la extensión.
 	for (const auto &file : files) {
-		if (!file.isDirectory && file.fullName.GetFileExtension() == ".cue") {
-			cues.insert(file.name.substr(0, file.name.size() - 4));
+		const std::string extension = file.fullName.GetFileExtension();
+		if (!file.isDirectory && (extension == ".cue" || extension == ".ccd" || extension == ".mds")) {
+			sheets.insert(file.name.substr(0, file.name.size() - 4));
 		}
 	}
 	for (const auto &file : files) {
@@ -273,10 +284,10 @@ static void FindGames(const Path &dir, int depth, std::vector<File::FileInfo> *o
 			}
 			continue;
 		}
-		// El .bin es parte del disco que describe su .cue.
-		if (file.fullName.GetFileExtension() == ".bin") {
-			const bool hasCue = std::any_of(cues.begin(), cues.end(), [&](const std::string &cue) { return startsWith(file.name, cue); });
-			if (hasCue) {
+		// El .bin es parte del disco que describe su .cue, y lo mismo con los otros.
+		const std::string extension = file.fullName.GetFileExtension();
+		if (extension == ".bin" || extension == ".img" || extension == ".mdf") {
+			if (std::any_of(sheets.begin(), sheets.end(), [&](const std::string &sheet) { return startsWith(file.name, sheet); })) {
 				continue;
 			}
 		}
@@ -338,6 +349,14 @@ static std::vector<std::string> ProfileIds() {
 std::string LibraryJSON() {
 	std::vector<File::FileInfo> files;
 	FindGames(GamesDir(), 2, &files);
+	// PPSSPP deja aquí los juegos con carpeta que vienen en un .zip. Los ven todos los perfiles.
+	std::vector<File::FileInfo> profiles;
+	File::GetFilesInDir(g_base / "Perfiles", &profiles);
+	for (const auto &profile : profiles) {
+		if (profile.isDirectory) {
+			FindGames(GetPSPFolderOf(profile.fullName) / "GAME", 1, &files);
+		}
+	}
 	// Lo que se copie suelto en la carpeta de la app desde Archivos.
 	std::vector<File::FileInfo> loose;
 	File::GetFilesInDir(g_base, &loose, "iso:cso:chd:pbp:");
@@ -355,12 +374,17 @@ std::string LibraryJSON() {
 		const std::string key = GameKey(file.fullName);
 		const auto info = InfoOf(file.fullName, GameInfoFlags::FILE_TYPE);
 		const char *console = ConsoleOf(info->fileType, file.fullName.GetFileExtension());
+		// PPSSPP no distingue los de PS1 por la carpeta, solo por el archivo de dentro.
+		if (file.isDirectory && InfoOf(file.fullName / "EBOOT.PBP", GameInfoFlags::FILE_TYPE)->fileType == IdentifiedFileType::PSP_PS1_PBP) {
+			console = "ps1";
+		}
 		if (key.empty() || !console) {
 			continue;
 		}
 		std::string title = file.isDirectory ? file.name : file.fullName.WithReplacedExtension("").GetFilename();
 		std::string code;
-		if (equals(console, "psp")) {
+		const bool pbp = info->fileType == IdentifiedFileType::PSP_PS1_PBP || info->fileType == IdentifiedFileType::PSP_PBP_DIRECTORY || info->fileType == IdentifiedFileType::PSP_PBP;
+		if (equals(console, "psp") || pbp) {
 			InfoOf(file.fullName, GameInfoFlags::PARAM_SFO);
 			if (!info->GetTitle().empty()) {
 				title = SanitizeString(info->GetTitle(), StringRestriction::NoLineBreaksOrSpecials, 0, 120);
@@ -372,6 +396,7 @@ std::string LibraryJSON() {
 		w.writeString("t", title);
 		w.writeString("c", console);
 		w.writeString("code", code);
+		w.writeBool("pic", equals(console, "psp") || pbp);
 		w.writeFloat("bytes", (double)info->GetSizeOnDiskInBytes());
 		w.pop();
 		ids.emplace_back(key, code);
@@ -419,13 +444,23 @@ static Path UniquePath(const Path &dir, const std::string &name) {
 std::string ImportFile(const Path &file) {
 	const std::string extension = file.GetFileExtension();
 	const std::string name = file.GetFilename();
-	static const std::set<std::string> games = { ".iso", ".cso", ".chd", ".pbp", ".vpk", ".cue", ".bin", ".img" };
+	static const std::set<std::string> games = { ".iso", ".cso", ".chd", ".pbp", ".vpk", ".cue", ".bin", ".img", ".ccd", ".sub", ".mds", ".mdf" };
 	const bool archive = extension == ".zip" || extension == ".7z";
+	if (extension == ".rar") {
+		return "Nexus Emu no abre archivos .rar. Descomprímelo en Archivos y añade el juego.";
+	}
 	if (!archive && !games.count(extension)) {
 		return name + " no es un juego que Nexus Emu reconozca.";
 	}
 	// El .cue nombra a su .bin, así que esos dos conservan el nombre.
-	const bool keepName = extension == ".cue" || extension == ".bin" || extension == ".img";
+	static const std::set<std::string> parts = { ".cue", ".bin", ".img", ".ccd", ".sub", ".mds", ".mdf" };
+	const bool keepName = parts.count(extension) != 0;
+	if (extension == ".iso" || extension == ".chd") {
+		const IdentifiedFileType type = InfoOf(file, GameInfoFlags::FILE_TYPE)->fileType;
+		if (type == IdentifiedFileType::PS2_ISO || type == IdentifiedFileType::PS3_ISO) {
+			return name + " parece de PS2 o PS3, y Nexus Emu no las emula.";
+		}
+	}
 	const Path dest = keepName ? GamesDir() / name : UniquePath(GamesDir(), name);
 	if (keepName && File::Exists(dest)) {
 		return name + " ya está en tu biblioteca.";
@@ -434,20 +469,38 @@ std::string ImportFile(const Path &file) {
 		return "No se pudo copiar " + name + ". Mira si te queda espacio.";
 	}
 	if (archive) {
-		RunOnUI([dest] {
+		// Se espera a que termine, para no decir que está añadido antes de tiempo.
+		auto done = std::make_shared<std::promise<std::string>>();
+		std::future<std::string> result = done->get_future();
+		RunOnUI([dest, done] {
 			ZipFileTask task{};
 			task.fileName = dest;
 			task.destination = GamesDir();
 			task.deleteAfter = true;
-			g_GameManager.InstallZipOnThread(task);
+			g_GameManager.ResetInstallError();
+			if (g_unpacking || !g_GameManager.InstallZipOnThread(task)) {
+				done->set_value("Ya se está descomprimiendo otro juego.");
+			} else {
+				g_unpacking = done;
+			}
 		});
+		if (result.wait_for(std::chrono::minutes(15)) != std::future_status::ready) {
+			return name + " está tardando demasiado en descomprimirse.";
+		}
+		const std::string error = result.get();
+		if (!error.empty()) {
+			File::Delete(dest, true);
+			ERROR_LOG(Log::System, "Nexus: %s: %s", name.c_str(), error.c_str());
+			return "No se pudo sacar el juego de " + name + ". Descomprímelo en Archivos y añade lo que hay dentro.";
+		}
 	}
 	return "";
 }
 
 bool DeleteGame(const std::string &gameId) {
 	Path path;
-	if (!startsWith(gameId, "Juegos/") || !GamePath(gameId, &path)) {
+	const bool inProfile = startsWith(gameId, "Perfiles/") && gameId.find("/PSP/GAME/") != std::string::npos;
+	if ((!startsWith(gameId, "Juegos/") && !inProfile) || !GamePath(gameId, &path)) {
 		return false;
 	}
 	return File::IsDirectory(path) ? File::DeleteDirRecursively(path) : File::Delete(path);
