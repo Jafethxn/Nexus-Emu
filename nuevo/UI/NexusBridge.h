@@ -31,6 +31,8 @@ std::string GetState();
 // Tardan: no llamar desde el hilo principal.
 std::string LibraryJSON();
 bool ReadIcon(const std::string &gameId, std::string *png);
+// La imagen grande que trae el juego (PIC1). No todos la tienen.
+bool ReadArt(const std::string &gameId, std::string *png);
 // Mueve el archivo a la carpeta Juegos. Devuelve el error, o vacío si fue bien.
 std::string ImportFile(const Path &file);
 

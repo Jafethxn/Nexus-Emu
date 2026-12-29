@@ -242,9 +242,11 @@ static std::string FromJS(id value) {
 	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
 		NSData *data = nil;
 		NSString *type = @"application/octet-stream";
-		if ([path hasPrefix:@"/icono/"]) {
+		const BOOL art = [path hasPrefix:@"/fondo/"];
+		if (art || [path hasPrefix:@"/icono/"]) {
 			std::string png;
-			if (Nexus::ReadIcon(std::string([path substringFromIndex:7].UTF8String), &png)) {
+			const std::string gameId([path substringFromIndex:7].UTF8String);
+			if (art ? Nexus::ReadArt(gameId, &png) : Nexus::ReadIcon(gameId, &png)) {
 				data = [NSData dataWithBytes:png.data() length:png.size()];
 				type = @"image/png";
 			}

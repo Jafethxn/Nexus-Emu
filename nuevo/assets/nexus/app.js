@@ -41,7 +41,7 @@ const av=(p,z=34)=>`<span class="av" style="--c:${p.c};--z:${z}">${media('av:'+p
 /* ---------- Portadas ---------- */
 const BG={psp:'linear-gradient(#2c4a3a,#0c1612)',vita:'linear-gradient(#1c4d8c,#0b1a30)',ps1:'linear-gradient(#5b5f66,#17191c)'};
 const pic=g=>g.a||(g.icon?`url('${g.icon}'),${BG[g.c]}`:BG[g.c]);
-const cover=g=>{const m=media('cv:'+g.id);return `<span class="strip" style="background:${CON[g.c].c}">${CON[g.c].n}</span><span class="art" style="--tc:${g.tc||'#fff'};${m?'':'background-image:'+pic(g).replace(/"/g,"'")+(g.icon&&!g.a?';background-size:86%,cover;background-repeat:no-repeat;background-position:50% 62%,0 0':'')}">${m?m.replace('<img','<img style="width:100%;height:100%;object-fit:cover;position:absolute"').replace('<video','<video style="width:100%;height:100%;object-fit:cover;position:absolute"'):`<b>${esc(g.t)}</b>`}</span>`};
+const cover=g=>{const m=media('cv:'+g.id),st=`<span class="strip" style="background:${CON[g.c].c}">${CON[g.c].n}</span>`,t=esc(g.t);if(m)return st+`<span class="art full">${m}</span>`;if(g.icon&&!g.a)return st+`<span class="art full" style="background-image:url('${g.art}'),url('${g.icon}')"><b>${t}</b></span>`;return st+`<span class="art" style="--tc:${g.tc||'#fff'};background-image:${pic(g).replace(/"/g,"'")}"><b>${t}</b></span>`};
 const thumb=g=>urls['cv:'+g.id]&&!urls['cv:'+g.id].v?`url('${urls['cv:'+g.id].u}')`:pic(g).replace(/"/g,"'");
 /* ---------- Pestañas y carrusel ---------- */
 let games=NATIVE?[]:GAMES,tab='fav',col=null,list=[],sel=0;
@@ -100,7 +100,7 @@ const bat=v=>$('#bat').innerHTML=v==null?'':`<i style="--p:${v}%"></i>${v}%`;
 navigator.getBattery?.().then(b=>{const f=()=>bat(Math.round(b.level*100));f();b.onlevelchange=f}).catch(()=>{});
 let files=[],fresh=null;   // tras importar: el error, o '' si fue bien
 window.Nexus={setBattery:bat,busy:m=>toast(m,1e9),imported:e=>{fresh=e},setState(j){try{const o=JSON.parse(j);if(o.pr?.length)S={...S,...o};clock();look();drawTabs();fill()}catch{}},
- setLibrary(j){const o=JSON.parse(j),old=new Set(games.map(g=>g.id));files=o.files||[];games=o.games.map(g=>({...g,gb:size(g.bytes),icon:g.pic?'icono/'+encodeURIComponent(g.id):''})).sort((a,b)=>a.t.localeCompare(b.t,'es'));for(const p of S.pr)p.saves=Object.fromEntries(Object.entries(o.saves[p.id]||{}).map(([k,t])=>[k,ago(t)]));const no=!me().fav.some(f=>games.some(g=>g.id===f));if(no&&tab==='fav'&&games.length){tab=games[0].c;drawTabs()}fill(true);hints();if(!$('#set').hidden)drawSet();
+ setLibrary(j){const o=JSON.parse(j),old=new Set(games.map(g=>g.id));files=o.files||[];games=o.games.map(g=>({...g,gb:size(g.bytes),icon:g.pic?'icono/'+encodeURIComponent(g.id):'',art:'fondo/'+encodeURIComponent(g.id)})).sort((a,b)=>a.t.localeCompare(b.t,'es'));for(const p of S.pr)p.saves=Object.fromEntries(Object.entries(o.saves[p.id]||{}).map(([k,t])=>[k,ago(t)]));const no=!me().fav.some(f=>games.some(g=>g.id===f));if(no&&tab==='fav'&&games.length){tab=games[0].c;drawTabs()}fill(true);hints();if(!$('#set').hidden)drawSet();
   if(fresh!=null){const n=games.filter(g=>!old.has(g.id)),e=fresh;fresh=null;if(n.length){if($('#dlg').open)close();setTab(n[0].c);go(list.findIndex(g=>g.id===n[0].id),true);toast(e||(n.length>1?n.length+' juegos añadidos':'Añadido a '+CON[n[0].c].n))}else toast(e||'No se encontró ningún juego en ese archivo')}},
  visible(v){document.querySelectorAll('video').forEach(x=>v?x.play().catch(()=>{}):x.pause());root.classList.toggle('away',!v)},
  start(){boot()}};

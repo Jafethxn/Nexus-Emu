@@ -137,6 +137,8 @@ static void RunTest() {
 			std::string png;
 			const bool ok = ReadIcon(part[2], &png);
 			printf("NEXUS icon=%d %d bytes\n", ok, (int)png.size());
+			const bool art = ReadArt(part[2], &png);
+			printf("NEXUS art=%d %d bytes\n", art, (int)png.size());
 		} else if (part[1] == "import") {
 			std::thread([file = part[2]] {
 				printf("NEXUS import %s='%s'\n", Path(file).GetFilename().c_str(), ImportFile(Path(file)).c_str());
@@ -441,6 +443,17 @@ bool ReadIcon(const std::string &gameId, std::string *png) {
 	const auto info = InfoOf(path, GameInfoFlags::ICON);
 	std::lock_guard<std::mutex> guard(info->lock);
 	*png = info->icon.data;
+	return !png->empty();
+}
+
+bool ReadArt(const std::string &gameId, std::string *png) {
+	Path path;
+	if (!GamePath(gameId, &path)) {
+		return false;
+	}
+	const auto info = InfoOf(path, GameInfoFlags::PIC1);
+	std::lock_guard<std::mutex> guard(info->lock);
+	*png = info->pic1.data;
 	return !png->empty();
 }
 
