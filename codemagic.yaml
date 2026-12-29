@@ -9,5 +9,6 @@ workflows:
       - name: Compilar
         script: ./compilar.sh
     artifacts:
+      - Nexus-Emu-para-firmar.zip
       - Nexus-Emu.ipa
       - compilacion.log
