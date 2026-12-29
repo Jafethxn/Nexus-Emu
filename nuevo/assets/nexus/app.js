@@ -95,11 +95,11 @@ document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)r
   newpr(){ask('Nuevo perfil','',n=>{const p=mk('p'+Date.now(),n,['#f2b880','#d79ad0','#8fd6d1','#e58f8f','#c9c46b'][S.pr.length%5]);S.pr.push(p);swap(p.id)})},editpr(){close();openSet('per','perfil')}}[d.a]||(()=>{}))()});
 $('#me').onclick=profiles;$('#find').onclick=search;$('#add').onclick=addGame;$('#add').innerHTML=I('plus');$('#brand').onclick=()=>runIntro();
 /* ---------- Hora y batería ---------- */
-const clock=()=>$('#clock').textContent=new Date().toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'});clock();setInterval(clock,5000);
+const clock=()=>{const d=new Date(),h=d.getHours();$('#clock').textContent=(S.sys.h24?String(h).padStart(2,'0'):h%12||12)+':'+String(d.getMinutes()).padStart(2,'0')};clock();setInterval(clock,5000);
 const bat=v=>$('#bat').innerHTML=v==null?'':`<i style="--p:${v}%"></i>${v}%`;
 navigator.getBattery?.().then(b=>{const f=()=>bat(Math.round(b.level*100));f();b.onlevelchange=f}).catch(()=>{});
 let files=[],fresh=null;   // tras importar: el error, o '' si fue bien
-window.Nexus={setBattery:bat,busy:m=>toast(m,1e9),imported:e=>{fresh=e},setState(j){try{const o=JSON.parse(j);if(o.pr?.length)S={...S,...o};look();drawTabs();fill()}catch{}},
+window.Nexus={setBattery:bat,busy:m=>toast(m,1e9),imported:e=>{fresh=e},setState(j){try{const o=JSON.parse(j);if(o.pr?.length)S={...S,...o};clock();look();drawTabs();fill()}catch{}},
  setLibrary(j){const o=JSON.parse(j),old=new Set(games.map(g=>g.id));files=o.files||[];games=o.games.map(g=>({...g,gb:size(g.bytes),icon:g.pic?'icono/'+encodeURIComponent(g.id):''})).sort((a,b)=>a.t.localeCompare(b.t,'es'));for(const p of S.pr)p.saves=Object.fromEntries(Object.entries(o.saves[p.id]||{}).map(([k,t])=>[k,ago(t)]));const no=!me().fav.some(f=>games.some(g=>g.id===f));if(no&&tab==='fav'&&games.length){tab=games[0].c;drawTabs()}fill(true);hints();if(!$('#set').hidden)drawSet();
   if(fresh!=null){const n=games.filter(g=>!old.has(g.id)),e=fresh;fresh=null;if(n.length){if($('#dlg').open)close();setTab(n[0].c);go(list.findIndex(g=>g.id===n[0].id),true);toast(e||(n.length>1?n.length+' juegos añadidos':'Añadido a '+CON[n[0].c].n))}else toast(e||'No se encontró ningún juego en ese archivo')}},
  visible(v){document.querySelectorAll('video').forEach(x=>v?x.play().catch(()=>{}):x.pause());root.classList.toggle('away',!v)},
