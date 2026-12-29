@@ -1,0 +1,44 @@
+// Nexus Emu, por Jafeth.xn y ItsKroxz. Basado en PPSSPP. GPL 2.0 o posterior.
+// Une el menú de Nexus Emu (assets/nexus) con el emulador.
+#pragma once
+
+#include <functional>
+#include <string>
+
+#include "Common/File/Path.h"
+
+class ScreenManager;
+struct KeyInput;
+
+namespace Nexus {
+
+// Antes de cargar la configuración: elige la carpeta del último perfil usado.
+void Init();
+bool Enabled();
+
+// En cada fotograma, desde el hilo de la interfaz.
+void Pump(ScreenManager *screenManager);
+void RunOnUI(std::function<void()> func);
+
+// Con el menú a la vista, el emulador no recibe toques ni botones.
+bool MenuVisible();
+void SetMenuListener(std::function<void(bool visible)> listener);
+
+// El estado que guarda el menú (perfiles y ajustes), en JSON.
+void SetState(const std::string &json);
+std::string GetState();
+
+// Tardan: no llamar desde el hilo principal.
+std::string LibraryJSON();
+bool ReadIcon(const std::string &gameId, std::string *png);
+// Mueve el archivo a la carpeta Juegos. Devuelve el error, o vacío si fue bien.
+std::string ImportFile(const Path &file);
+
+void Boot(const std::string &gameId, const std::string &profile);
+bool DeleteSaves(const std::string &gameId, const std::string &profile);
+bool DeleteGame(const std::string &gameId);
+
+// Cambia el botón según lo elegido en Ajustes > Mandos > Botones.
+void RemapKey(KeyInput *key);
+
+}  // namespace Nexus

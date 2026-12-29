@@ -1,0 +1,292 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3eabad0..cdf1583 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -966,7 +966,9 @@ elseif(IOS AND NOT LIBRETRO)
+ 		ios/Controls.h
+ 		ios/Controls.mm
+ 		ios/ViewController.h
++		ios/NexusMenu.h
+ 		ios/ViewController.mm
++		ios/NexusMenu.mm
+ 		ios/iOSCoreAudio.mm
+ 		ios/iOSCoreAudio.h
+ 		ios/IAPManager.mm
+@@ -993,7 +995,7 @@ elseif(IOS AND NOT LIBRETRO)
+ 	if(NOT TVOS AND EXISTS "${CMAKE_IOS_SDK_ROOT}/System/Library/Frameworks/PhotosUI.framework")
+ 		list(APPEND targetExtraLibs "-weak_framework PhotosUI")
+ 	endif()
+-	list(APPEND targetExtraLibs "-framework UniformTypeIdentifiers")
++	list(APPEND targetExtraLibs "-framework UniformTypeIdentifiers -framework WebKit")
+ 	if(USE_IAP)
+ 		# Adding the In-App Purchase capability in Xcode did this. There's no entitlement for it on iOS.
+ 		list(APPEND targetExtraLibs "-framework StoreKit")
+@@ -1008,6 +1010,7 @@ elseif(IOS AND NOT LIBRETRO)
+ 		ios/SceneDelegate.mm
+ 		ios/ExternalDisplaySceneDelegate.mm
+ 		ios/ViewController.mm
++		ios/NexusMenu.mm
+ 		ios/iOSCoreAudio.mm
+ 		ios/IAPManager.mm
+ 		ios/main.mm
+@@ -1651,6 +1654,7 @@ if(NOT ANDROID)
+ 	file(INSTALL ${NativeAssets} DESTINATION assets)
+ 	file(INSTALL ${UIImages} DESTINATION assets/ui_images)
+ 	file(INSTALL assets/flash0 DESTINATION assets)
++	file(INSTALL assets/nexus DESTINATION assets)
+ endif()
+ # packaging and code signing
+ if(IOS AND NOT LIBRETRO)
+@@ -1698,10 +1702,10 @@ if(IOS AND NOT LIBRETRO)
+ 		if(IOS_APP_STORE)
+ 			set(BUNDLE_IDENTIFIER "org.ppsspp.ppsspp-free")
+ 		else()
+-			set(BUNDLE_IDENTIFIER "org.ppsspp.ppsspp")
++			set(BUNDLE_IDENTIFIER "xn.jafeth.nexusemu")
+ 		endif()
+ 		set(ICON_NAME "AppIcon")
+-		set(DISPLAY_NAME "PPSSPP")
++		set(DISPLAY_NAME "Nexus Emu")
+ 	endif()
+ 	if(IOS_APP_STORE)
+ 		message(STATUS "DevTeam: ${DEVELOPMENT_TEAM_ID} Icon: ${ICON_NAME} Target: ${TargetBin} Gold: ${GOLD} IAP: ${USE_IAP}")
+diff --git a/Core/Config.cpp b/Core/Config.cpp
+index 1e04d92..6a300a9 100644
+--- a/Core/Config.cpp
++++ b/Core/Config.cpp
+@@ -1628,7 +1628,7 @@ static constexpr ConfigSetting upgradeSettings[] = {
+ };
+ 
+ static constexpr ConfigSetting themeSettings[] = {
+-	ConfigSetting("ThemeName", SETTING(g_Config, sThemeName), "Default", CfgFlag::DEFAULT),
++	ConfigSetting("ThemeName", SETTING(g_Config, sThemeName), "Nexus", CfgFlag::DEFAULT),
+ };
+ 
+ static constexpr ConfigSetting vrSettings[] = {
+diff --git a/Core/Reporting.cpp b/Core/Reporting.cpp
+index bc521b1..69c671c 100644
+--- a/Core/Reporting.cpp
++++ b/Core/Reporting.cpp
+@@ -692,6 +692,8 @@ namespace Reporting
+ 
+ 	bool IsSupported()
+ 	{
++		// Nexus Emu es una versión modificada: sus informes confundirían a PPSSPP.
++		return false;
+ 		// Disabled when using certain hacks, because they make for poor reports.
+ 		if (CheatsOrPluginsInEffect())
+ 			return false;
+diff --git a/UI/CMakeLists.txt b/UI/CMakeLists.txt
+index 2d86374..0487c3c 100644
+--- a/UI/CMakeLists.txt
++++ b/UI/CMakeLists.txt
+@@ -55,6 +55,8 @@ list(APPEND UISource
+ 	GameInfoCache.cpp
+ 	IAPScreen.cpp
+ 	IAPScreen.h
++	NexusBridge.h
++	NexusBridge.cpp
+ 	MainScreen.h
+ 	MainScreen.cpp
+ 	GameBrowser.h
+diff --git a/UI/NativeApp.cpp b/UI/NativeApp.cpp
+index ffdc378..f249829 100644
+--- a/UI/NativeApp.cpp
++++ b/UI/NativeApp.cpp
+@@ -136,6 +136,7 @@
+ #include "GPU/GPUCommon.h"
+ #include "GPU/Common/PresentationCommon.h"
+ #include "UI/ImDebugger/ImDebugger.h"
++#include "UI/NexusBridge.h"
+ #include "UI/AudioCommon.h"
+ #include "UI/Background.h"
+ #include "UI/BackgroundAudio.h"
+@@ -826,6 +827,8 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
+ 		CreateSysDirectories();
+ 	}
+ 
++	Nexus::Init();
++
+ 	// Mount a filesystem
+ 	g_Config.nandRootDirectory = GetSysDirectory(DIRECTORY_NAND);
+ 
+@@ -852,6 +855,10 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
+ 		skipLogo = true;
+ 	}
+ 
++	if (Nexus::Enabled()) {
++		skipLogo = true;  // El menú de Nexus Emu tiene su propia entrada.
++	}
++
+ 	boot_filename.clear();
+ 	// No XMB to boot (like from an Android XMB shortcut before installing a firmware), so show where to get one.
+ 	bool noVSHToBoot = false;
+@@ -1481,6 +1488,7 @@ void NativeFrame(GraphicsContext *graphicsContext) {
+ 	g_draw->BeginFrame(debugFlags);
+ 
+ 	g_screenManager->ProcessScreenSwitches();
++	Nexus::Pump(g_screenManager);
+ 
+ 	// Process queued events.
+ 	std::vector<QueuedEvent> inputEvents;
+@@ -1765,7 +1773,7 @@ bool NativeIsAtTopLevel() {
+ }
+ 
+ void NativeTouch(const TouchInput &touch) {
+-	if (!g_screenManager) {
++	if (!g_screenManager || Nexus::MenuVisible()) {
+ 		return;
+ 	}
+ 
+@@ -1816,7 +1824,13 @@ KeyModifier NativeGetKeyModifiers() {
+ 	return g_modifiersPressed;
+ }
+ 
+-bool NativeKey(const KeyInput &key) {
++bool NativeKey(const KeyInput &originalKey) {
++	KeyInput key = originalKey;
++	Nexus::RemapKey(&key);
++	// Soltar siempre llega, para que nada se quede pulsado al cambiar de pantalla.
++	if (Nexus::MenuVisible() && (key.flags & KeyInputFlags::DOWN)) {
++		return false;
++	}
+ 	double now = time_now_d();
+ 
+ 	System_Notify(SystemNotification::ACTIVITY);
+@@ -2027,6 +2041,9 @@ bool NativeKey(const KeyInput &key) {
+ }
+ 
+ void NativeAxis(const AxisInput *axes, size_t count) {
++	if (Nexus::MenuVisible()) {
++		return;
++	}
+ 	// VR actions
+ 	if (IsVREnabled() && !UpdateVRAxis(axes, count)) {
+ 		return;
+diff --git a/ios/AppDelegate.mm b/ios/AppDelegate.mm
+index 706f9a6..0528de8 100644
+--- a/ios/AppDelegate.mm
++++ b/ios/AppDelegate.mm
+@@ -227,6 +227,7 @@ - (void)exportLibraryToScheme:(NSString *)callerScheme {
+ 
+ #if !PPSSPP_PLATFORM(TVOS)
+ - (UIInterfaceOrientationMask)application:(UIApplication *)application supportedInterfaceOrientationsForWindow:(UIWindow *)window {
++	return UIInterfaceOrientationMaskLandscape;  // Nexus Emu va siempre en horizontal.
+ 	if (!System_GetPropertyBool(SYSPROP_CAN_RESTRICT_ORIENTATION)) {
+ 		// The setting is hidden, so don't act on a value left over from before.
+ 		return UIInterfaceOrientationMaskAll;
+diff --git a/ios/Launch Screen.storyboard b/ios/Launch Screen.storyboard
+index 763750e..510f816 100644
+--- a/ios/Launch Screen.storyboard	
++++ b/ios/Launch Screen.storyboard	
+@@ -26,7 +26,7 @@
+                         <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                         <subviews>
+                         </subviews>
+-                        <color key="backgroundColor" red="0.10634460300207138" green="0.25284945964813232" blue="0.3650897741317749" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
++                        <color key="backgroundColor" red="0.012" green="0.027" blue="0.02" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                     </view>
+                 </viewController>
+                 <placeholder placeholderIdentifier="IBFirstResponder" id="iYj-Kq-Ea1" userLabel="First Responder" sceneMemberID="firstResponder"/>
+diff --git a/ios/PPSSPP-Info.plist b/ios/PPSSPP-Info.plist
+index fe96775..f23742e 100644
+--- a/ios/PPSSPP-Info.plist
++++ b/ios/PPSSPP-Info.plist
+@@ -11,11 +11,11 @@
+ 	<key>NSMicrophoneUsageDescription</key>
+ 	<string>Your microphone may be used to emulate Go!Cam/Talkman, a microphone accessory</string>
+ 	<key>NSLocalNetworkUsageDescription</key>
+-	<string>Your local network needs to be accessed by PPSSPP for network multiplayer support.</string>
++	<string>Your local network needs to be accessed by Nexus Emu for network multiplayer support.</string>
+ 	<key>NSPhotoLibraryUsageDescription</key>
+ 	<string>Access to your photos is needed to allow setting a background image.</string>
+ 	<key>CFBundleDisplayName</key>
+-	<string>PPSSPP</string>
++	<string>Nexus Emu</string>
+ 	<key>CFBundleExecutable</key>
+ 	<string>PPSSPP</string>
+ 	<!-- Only exempt encryption: HTTPS goes through the OS (NSURLSession). Saves answering the export
+@@ -23,7 +23,7 @@
+ 	<key>ITSAppUsesNonExemptEncryption</key>
+ 	<false/>
+ 	<key>CFBundleIdentifier</key>
+-	<string>org.ppsspp.ppsspp-free</string>
++	<string>xn.jafeth.nexusemu</string>
+ 	<key>CFBundleInfoDictionaryVersion</key>
+ 	<string>6.0</string>
+ 	<key>CFBundleName</key>
+@@ -46,10 +46,10 @@
+ 	<array>
+ 		<dict>
+ 			<key>CFBundleURLName</key>
+-			<string>org.ppsspp.ppsspp-free</string>
++			<string>xn.jafeth.nexusemu</string>
+ 			<key>CFBundleURLSchemes</key>
+ 			<array>
+-				<string>ppsspp</string>
++				<string>nexusemu</string>
+ 			</array>
+ 		</dict>
+ 	</array>
+@@ -69,15 +69,16 @@
+ 	<array>
+ 		<string>UIInterfaceOrientationLandscapeLeft</string>
+ 		<string>UIInterfaceOrientationLandscapeRight</string>
+-		<string>UIInterfaceOrientationPortrait</string>
+ 	</array>
+ 	<key>UISupportedInterfaceOrientations~ipad</key>
+ 	<array>
+ 		<string>UIInterfaceOrientationLandscapeLeft</string>
+ 		<string>UIInterfaceOrientationLandscapeRight</string>
+-		<string>UIInterfaceOrientationPortrait</string>
+-		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+ 	</array>
++	<key>UIRequiresFullScreen</key>
++	<true/>
++	<key>UIStatusBarHidden</key>
++	<true/>
+ 	<key>UIFileSharingEnabled</key>
+ 	<true/>
+ 	<!-- Open game files from Files where they are, instead of getting a copy in Documents/Inbox. -->
+diff --git a/ios/SceneDelegate.mm b/ios/SceneDelegate.mm
+index d3eb409..15fe70e 100644
+--- a/ios/SceneDelegate.mm
++++ b/ios/SceneDelegate.mm
+@@ -6,6 +6,7 @@
+ 
+ #import "iOSCoreAudio.h"
+ #import "ViewController.h"
++#import "NexusMenu.h"
+ #import "Common/System/NativeApp.h"
+ #import "Common/System/System.h"
+ #import "Core/System.h"
+@@ -120,7 +121,9 @@ - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session op
+ 		return;
+ 	}
+ 
+-	[self capturePendingPathFromURLContexts:connectionOptions.URLContexts];
++	if (![[NexusMenu shared] importContexts:connectionOptions.URLContexts]) {
++		[self capturePendingPathFromURLContexts:connectionOptions.URLContexts];
++	}
+ 
+ 	UIWindowScene *windowScene = (UIWindowScene *)scene;
+ 	if (self.window) {
+@@ -214,6 +217,7 @@ -(void) launchPPSSPP:(const std::string &)extraArgs {
+ 	self.window.rootViewController = [[PPSSPPViewController alloc] init];
+ 
+ 	[self.window makeKeyAndVisible];
++	[[NexusMenu shared] attachTo:sharedViewController];
+ 
+ 	ExternalDisplayNotifyLaunched();
+ }
+@@ -241,6 +245,10 @@ - (void)restart:(const char*)restartArgs {
+ }
+ 
+ - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)URLContexts {
++	// Un juego abierto desde Archivos u otra app se añade a la biblioteca.
++	if ([[NexusMenu shared] importContexts:URLContexts]) {
++		return;
++	}
+ 	[self handleURLContextsWhileRunning:URLContexts];
+ }
+ 

@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8">
+<title>Nexus Emu</title>
+<meta name="claude:search" content="Interfaz de Nexus Emu, un emulador de PSP, PS Vita y PS1. Animación de entrada con el logo, carrusel de juegos por consola, perfiles de jugador con sus partidas, y ajustes de mandos, gráficos, color, sistema, audio y red. Menú oscuro tipo consola con brillo verde y color cambiable. Los juegos son de muestra.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="stylesheet" href="font.css"><link rel="stylesheet" href="style.css">
+</head><body>
+<div id="bg"><canvas id="neb"></canvas><div id="custom"></div><div id="shade"></div></div>
+
+<div id="app" inert>
+ <header>
+  <button id="brand" aria-label="Ver la animación de entrada"><img src="mark.webp" alt=""><span><b>NEXUS</b><small>EMU</small></span></button>
+  <nav id="tabs" aria-label="Secciones"></nav>
+  <div id="status"><button id="add" class="ico" aria-label="Añadir juego"></button><button id="find" class="ico" aria-label="Buscar"></button><span id="clock"></span><span id="bat"></span><button id="me"></button></div>
+ </header>
+ <main id="home">
+  <div id="cols"></div>
+  <div id="stage"><div id="car" tabindex="-1"></div><div id="empty"></div></div>
+  <section id="info" aria-live="polite"></section>
+ </main>
+ <main id="set" hidden>
+  <div id="cats"><button id="back"></button><div id="catl" role="tablist"></div></div>
+  <div id="body"><div id="subs"></div><div id="panel"></div></div>
+ </main>
+ <footer id="hints"></footer>
+</div>
+
+<div id="launch" hidden><div id="lcover"></div><h2></h2><p></p><button class="pill">Volver al menú</button></div>
+<dialog id="dlg"><form method="dialog"><h2></h2><button class="ico" value="x" aria-label="Cerrar"></button></form><div id="dbody"></div></dialog>
+<div id="toast" role="status"></div>
+<input type="file" id="file" hidden>
+
+<div id="intro">
+ <div id="logo">
+  <svg viewBox="0 0 728 516" aria-label="Nexus Emu">
+   <defs>
+    <path id="rib" d="M352 372 L304 348 C264 348 242 365 225 392 L196 440 C182 463 160 471 132 471 C78 471 34 424 45 366 L88 130 C98 80 136 42 184 42 C230 42 254 60 282 90 L412 222 C434 246 440 274 436 302"/>
+    <mask id="ma" maskUnits="userSpaceOnUse" x="-60" y="-60" width="850" height="640"><use href="#rib" class="draw"/></mask>
+    <mask id="mb" maskUnits="userSpaceOnUse" x="-60" y="-60" width="850" height="640"><use href="#rib" class="draw" transform="rotate(180 364 258)"/></mask>
+    <clipPath id="up"><rect x="100" y="180" width="140" height="72"/></clipPath>
+   </defs>
+   <g mask="url(#ma)"><image href="A.webp" width="728" height="516"/><use href="#rib" class="tip"/></g>
+   <g mask="url(#mb)"><image href="B.webp" width="728" height="516"/><use href="#rib" class="tip" transform="rotate(180 364 258)"/></g>
+   <image class="pop p1" href="pad.webp" width="728" height="516"/>
+   <image class="pop p2" href="dots.webp" width="728" height="516"/>
+  </svg>
+  <div id="word"><img class="nx" src="nexus.webp" alt=""><img class="em" src="emu.webp" alt=""></div>
+ </div>
+ <p id="by">Hecho por <b>Jafeth.xn</b> y <b>ItsKroxz</b></p>
+</div>
+<script src="data.js"></script><script src="app.js"></script><script src="ajustes.js"></script>
+</body></html>
