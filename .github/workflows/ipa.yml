@@ -13,7 +13,8 @@ env:
 
 jobs:
   ipa:
-    runs-on: macos-latest
+    # Intel: los de chip Apple tienen mucha cola. La IPA sale igual.
+    runs-on: macos-15-intel
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -21,6 +22,12 @@ jobs:
       # Desde el móvil es más fácil subir un solo archivo.
       - name: Abrir nexus-emu.zip si está
         run: if [ -f nexus-emu.zip ]; then unzip -oq nexus-emu.zip; fi
+
+      - name: Usar el Xcode más nuevo
+        run: |
+          ls -d /Applications/Xcode*.app
+          xcode=$(ls -d /Applications/Xcode_*.app | grep -viE 'beta|_rc' | sort -V | tail -1)
+          sudo xcode-select -s "$xcode/Contents/Developer"
 
       - name: Descargar PPSSPP
         run: |
