@@ -13,8 +13,12 @@ env:
 
 jobs:
   ipa:
-    # Intel: los de chip Apple tienen mucha cola. La IPA sale igual.
-    runs-on: macos-15-intel
+    # Se piden varios Mac porque a veces no hay ninguno libre. Con uno basta.
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-26, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.mac }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -69,7 +73,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: registro
+          name: registro-${{ matrix.mac }}
           path: compilacion.log
 
       - name: Poner la IPA en Releases
@@ -77,5 +81,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="prueba-${{ github.run_number }}"
+          if gh release view "$tag" >/dev/null 2>&1; then echo "Ya la subió otro Mac"; exit 0; fi
           gh release create "$tag" Nexus-Emu.ipa --prerelease --target "$GITHUB_SHA" \
             --title "Nexus Emu, prueba ${{ github.run_number }}" --notes "IPA sin firmar. Solo PSP por ahora."
