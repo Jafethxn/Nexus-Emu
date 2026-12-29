@@ -1,0 +1,21 @@
+diff --git a/frontend/libretro.c b/frontend/libretro.c
+index b5e9f53..23b456a 100644
+--- a/frontend/libretro.c
++++ b/frontend/libretro.c
+@@ -18,7 +18,6 @@
+ #include <assert.h>
+ #ifdef __MACH__
+ #include <unistd.h>
+-#include <sys/syscall.h>
+ #endif
+ #include "zlib_wrapper.h"
+ 
+@@ -4149,7 +4148,7 @@ void retro_init(void)
+ 
+ #if defined(__MACH__) && !defined(TVOS)
+    // magic sauce to make the dynarec work on iOS
+-   syscall(SYS_ptrace, 0 /*PTRACE_TRACEME*/, 0, 0, 0);
++   // Nexus Emu: sin JIT no hace falta.
+ #endif
+ 
+ #if defined(_3DS)

@@ -1,0 +1,11 @@
+diff --git a/bsnes/target-libretro/libretro.cpp b/bsnes/target-libretro/libretro.cpp
+index 614c314..b262145 100644
+--- a/bsnes/target-libretro/libretro.cpp
++++ b/bsnes/target-libretro/libretro.cpp
+@@ -1048,5 +1048,6 @@ void *retro_get_memory_data(unsigned id)
+ 
+ size_t retro_get_memory_size(unsigned id)
+ {
++	if(id == 0x4E58) program->save();  // Nexus Emu: guardar ya la partida, sin esperar a cerrar.
+ 	return 0;
+ }

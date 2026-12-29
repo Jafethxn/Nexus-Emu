@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <regex>
 #include <set>
 #include <thread>
 #include <vector>
@@ -17,10 +18,12 @@
 #include "Common/File/DirListing.h"
 #include "Common/File/FileUtil.h"
 #include "Common/File/VFS/SevenZipFileReader.h"
+#include "Common/File/VFS/ZipFileReader.h"
 #include "Common/Input/InputState.h"
 #include "Common/Input/KeyCodes.h"
 #include "Common/Log.h"
 #include "Common/StringUtils.h"
+#include "Common/System/Display.h"
 #include "Common/System/NativeApp.h"
 #include "Common/System/Request.h"
 #include "Common/System/System.h"
@@ -33,6 +36,7 @@
 #include "Core/Util/PathUtil.h"
 #include "UI/GameInfoCache.h"
 #include "UI/NexusBridge.h"
+#include "UI/NexusCore.h"
 
 namespace Nexus {
 
@@ -42,6 +46,8 @@ static std::string g_profile;
 static std::atomic<bool> g_menuVisible{};
 static std::function<void(bool)> g_listener;
 static std::shared_ptr<std::promise<std::string>> g_unpacking;  // Solo en el hilo de la interfaz.
+
+static std::function<void(ScreenManager *)> g_openCore;  // Solo en el hilo de la interfaz.
 
 static std::mutex g_lock;  // Protege lo de abajo.
 static std::vector<std::function<void()>> g_queue;
@@ -155,6 +161,18 @@ static void RunTest() {
 		} else if (part[1] == "cfg") {
 			const auto &t = g_Config.GetTouchControlsConfig(DeviceOrientation::Landscape);
 			printf("NEXUS dir=%s res=%d vol=%d fps=%d nick=%s dpad=%.2f,%.2f x%.2f op=%d\n", g_Config.memStickDirectory.c_str(), g_Config.iInternalResolution, g_Config.iGameVolume, g_Config.iShowStatusFlags, g_Config.sNickName.c_str(), t.touchDpad.x, t.touchDpad.y, t.touchDpad.scale, g_Config.iTouchButtonOpacity);
+		} else if (part[1] == "key" || part[1] == "unkey") {
+			NativeKey(KeyInput(DEVICE_ID_KEYBOARD, (InputKeyCode)atoi(part[2].c_str()), part[1] == "key" ? KeyInputFlags::DOWN : KeyInputFlags::UP));
+		} else if (part[1] == "touch" || part[1] == "untouch") {
+			TouchInput touch{};
+			touch.id = 1;
+			touch.x = (float)atof(part[2].c_str()) * g_display.dp_xres;  // De 0 a 1.
+			touch.y = (float)atof(part[3].c_str()) * g_display.dp_yres;
+			touch.flags = part[1] == "touch" ? TouchInputFlags::DOWN : TouchInputFlags::UP;
+			NativeTouch(touch);
+		} else if (part[1] == "shot") {
+			// Con otra herramienta, para ver lo mismo que en pantalla.
+			system(("import -window root " + part[2]).c_str());
 		} else if (part[1] == "exit") {
 			System_ExitApp();
 		}
@@ -174,6 +192,12 @@ void Pump(ScreenManager *screenManager) {
 	}
 	for (auto &func : queue) {
 		func();
+	}
+	if (g_openCore) {
+		if (g_menuVisible) {
+			g_openCore(screenManager);
+		}
+		g_openCore = nullptr;
 	}
 	if (g_unpacking && g_GameManager.GetState() == GameManagerState::IDLE) {
 		g_unpacking->set_value(g_GameManager.GetInstallError());
@@ -259,8 +283,12 @@ static const char *ConsoleOf(IdentifiedFileType type, const std::string &extensi
 	default:
 		break;
 	}
-	if (extension == ".vpk") {
-		return "vita";
+	static const std::map<std::string, const char *> cartridges = {
+		{ ".vpk", "vita" }, { ".nes", "nes" }, { ".sfc", "snes" }, { ".smc", "snes" }, { ".gb", "gb" }, { ".gbc", "gb" }, { ".gba", "gba" }, { ".nds", "nds" },
+	};
+	auto cartridge = cartridges.find(extension);
+	if (cartridge != cartridges.end()) {
+		return cartridge->second;
 	}
 	// Los de PS2 y PS3 se rechazan al añadirlos. Lo demás con forma de disco se enseña como PS1, para que
 	// ningún juego añadido se quede sin aparecer.
@@ -270,7 +298,7 @@ static const char *ConsoleOf(IdentifiedFileType type, const std::string &extensi
 
 static void FindGames(const Path &dir, int depth, std::vector<File::FileInfo> *out) {
 	std::vector<File::FileInfo> files;
-	File::GetFilesInDir(dir, &files, "iso:cso:chd:pbp:vpk:cue:bin:img:ccd:mds:mdf:");
+	File::GetFilesInDir(dir, &files, "iso:cso:chd:pbp:vpk:cue:bin:img:ccd:mds:mdf:nes:sfc:smc:gb:gbc:gba:nds:");
 	std::set<std::string> sheets;  // Los archivos que describen un disco, sin la extensión.
 	for (const auto &file : files) {
 		const std::string extension = file.fullName.GetFileExtension();
@@ -312,13 +340,55 @@ static std::shared_ptr<GameInfo> InfoOf(const Path &path, GameInfoFlags flags) {
 	return info;
 }
 
+// La consola de un juego, o nullptr si no lo es.
+static const char *ConsoleOfGame(const Path &path) {
+	const char *console = ConsoleOf(InfoOf(path, GameInfoFlags::FILE_TYPE)->fileType, path.GetFileExtension());
+	// PPSSPP no distingue los de PS1 por la carpeta, solo por el archivo de dentro.
+	const Path eboot = path / "EBOOT.PBP";
+	if (File::IsDirectory(path) && File::Exists(eboot) && InfoOf(eboot, GameInfoFlags::FILE_TYPE)->fileType == IdentifiedFileType::PSP_PS1_PBP) {
+		return "ps1";
+	}
+	return console;
+}
+
+// El nombre sin "(Disc 2)" y parecidos, y el número de disco (0 si no lo dice). Así los discos de un
+// mismo juego comparten partidas.
+static std::string DiscName(const Path &path, int *number = nullptr) {
+	std::string name = File::IsDirectory(path) ? path.GetFilename() : path.WithReplacedExtension("").GetFilename();
+	static const std::regex disc(R"(\s*[\(\[]?\b(disc|disk|disco|cd)\s*([0-9])\b(\s*(of|de)\s*[0-9])?[\)\]]?)", std::regex::icase);
+	std::smatch match;
+	if (number) {
+		*number = 0;
+	}
+	if (std::regex_search(name, match, disc)) {
+		if (number) {
+			*number = atoi(match[2].str().c_str());
+		}
+		name = match.prefix().str() + match.suffix().str();
+	}
+	return name;
+}
+
+static Path CoreSavePath(const std::string &profile, const System *system, const Path &game, const char *extension) {
+	return ProfileDir(profile) / SystemFolder(system) / (DiscName(game) + extension);
+}
+
 static bool BelongsTo(const std::string &name, const std::string &discId) {
 	return !discId.empty() && startsWith(name, discId);
 }
 
 // Las carpetas de partidas y los puntos de guardado de un juego.
-static std::vector<File::FileInfo> SavesOf(const std::string &profile, const std::string &discId) {
+static std::vector<File::FileInfo> SavesOf(const std::string &profile, const Path &game, const std::string &discId, const System *system) {
 	std::vector<File::FileInfo> saves;
+	if (system) {
+		for (const char *extension : { ".srm", ".sav", ".state" }) {
+			File::FileInfo file;
+			if (File::GetFileInfo(CoreSavePath(profile, system, game, extension), &file) && file.exists) {
+				saves.push_back(file);
+			}
+		}
+		return saves;
+	}
 	const Path psp = GetPSPFolderOf(ProfileDir(profile));
 	for (const char *folder : { "SAVEDATA", "PPSSPP_STATE" }) {
 		std::vector<File::FileInfo> files;
@@ -362,25 +432,22 @@ std::string LibraryJSON() {
 	}
 	// Lo que se copie suelto en la carpeta de la app desde Archivos.
 	std::vector<File::FileInfo> loose;
-	File::GetFilesInDir(g_base, &loose, "iso:cso:chd:pbp:");
+	File::GetFilesInDir(g_base, &loose, "iso:cso:chd:pbp:nes:sfc:smc:gb:gbc:gba:nds:");
 	for (const auto &file : loose) {
 		if (!file.isDirectory) {
 			files.push_back(file);
 		}
 	}
 
-	std::vector<std::pair<std::string, std::string>> ids;  // clave, código del disco
+	struct Listed { std::string key; Path path; std::string code; const System *system; };
+	std::vector<Listed> ids;
 	json::JsonWriter w(json::JsonWriter::NORMAL);
 	w.begin();
 	w.pushArray("games");
 	for (const auto &file : files) {
 		const std::string key = GameKey(file.fullName);
 		const auto info = InfoOf(file.fullName, GameInfoFlags::FILE_TYPE);
-		const char *console = ConsoleOf(info->fileType, file.fullName.GetFileExtension());
-		// PPSSPP no distingue los de PS1 por la carpeta, solo por el archivo de dentro.
-		if (file.isDirectory && InfoOf(file.fullName / "EBOOT.PBP", GameInfoFlags::FILE_TYPE)->fileType == IdentifiedFileType::PSP_PS1_PBP) {
-			console = "ps1";
-		}
+		const char *console = ConsoleOfGame(file.fullName);
 		if (key.empty() || !console) {
 			continue;
 		}
@@ -402,7 +469,7 @@ std::string LibraryJSON() {
 		w.writeBool("pic", equals(console, "psp") || pbp);
 		w.writeFloat("bytes", (double)info->GetSizeOnDiskInBytes());
 		w.pop();
-		ids.emplace_back(key, code);
+		ids.push_back({ key, file.fullName, code, FindSystem(console) });
 	}
 	w.pop();
 	// Todo lo que hay en la carpeta, para poder ver qué pasa si un juego no sale.
@@ -419,9 +486,9 @@ std::string LibraryJSON() {
 	w.pushDict("saves");
 	for (const std::string &profile : ProfileIds()) {
 		w.pushDict(profile);
-		for (const auto &[key, code] : ids) {
+		for (const auto &[key, path, code, system] : ids) {
 			uint64_t newest = 0;
-			for (const auto &save : SavesOf(profile, code)) {
+			for (const auto &save : SavesOf(profile, path, code, system)) {
 				newest = std::max(newest, (uint64_t)save.mtime);
 			}
 			if (newest) {
@@ -466,10 +533,53 @@ static Path UniquePath(const Path &dir, const std::string &name) {
 	return path;
 }
 
+// Cuántos ha sacado, o -1 si alguno falló.
+static int ExtractCartridges(const Path &archive, bool sevenZip) {
+	std::unique_ptr<VFSBackend> reader;
+	if (sevenZip) {
+		reader.reset(SevenZipFileReader::Create(archive, ""));
+	} else {
+		reader.reset(ZipFileReader::Create(archive, ""));
+	}
+	int count = 0;
+	bool failed = false;
+	std::function<void(const std::string &, int)> look = [&](const std::string &dir, int depth) {
+		std::vector<File::FileInfo> files;
+		if (!reader->GetFileListing(dir, &files, nullptr)) {
+			return;
+		}
+		for (const auto &file : files) {
+			const std::string inside = dir.empty() ? file.name : dir + "/" + file.name;
+			if (file.isDirectory) {
+				if (depth < 3) {
+					look(inside, depth + 1);
+				}
+				continue;
+			}
+			const char *console = ConsoleOf(IdentifiedFileType::UNKNOWN, Path(file.name).GetFileExtension());
+			if (!console || !FindSystem(console) || equals(console, "ps1") || startsWith(file.name, "._")) {
+				continue;
+			}
+			size_t size = 0;
+			std::unique_ptr<uint8_t[]> data(reader->ReadFile(inside, &size));
+			if (data && size && File::WriteDataToFile(false, data.get(), size, UniquePath(GamesDir(), file.name))) {
+				count++;
+			} else {
+				failed = true;
+			}
+		}
+	};
+	if (reader) {
+		look("", 0);
+	}
+	return failed ? -1 : count;
+}
+
 std::string ImportFile(const Path &file) {
 	const std::string extension = file.GetFileExtension();
 	const std::string name = file.GetFilename();
-	static const std::set<std::string> games = { ".iso", ".cso", ".chd", ".pbp", ".vpk", ".cue", ".bin", ".img", ".ccd", ".sub", ".mds", ".mdf" };
+	static const std::set<std::string> games = { ".iso", ".cso", ".chd", ".pbp", ".vpk", ".cue", ".bin", ".img", ".ccd", ".sub", ".mds", ".mdf",
+		".nes", ".sfc", ".smc", ".gb", ".gbc", ".gba", ".nds" };
 	const bool archive = extension == ".zip" || extension == ".7z";
 	if (extension == ".rar") {
 		return "Nexus Emu no abre archivos .rar. Descomprímelo en Archivos y añade el juego.";
@@ -484,6 +594,14 @@ std::string ImportFile(const Path &file) {
 		const IdentifiedFileType type = InfoOf(file, GameInfoFlags::FILE_TYPE)->fileType;
 		if (type == IdentifiedFileType::PS2_ISO || type == IdentifiedFileType::PS3_ISO) {
 			return name + " parece de PS2 o PS3, y Nexus Emu no las emula.";
+		}
+	}
+	if (archive) {
+		// PPSSPP no conoce los cartuchos, así que esos se sacan aquí.
+		const int found = ExtractCartridges(file, extension == ".7z");
+		if (found) {
+			File::Delete(file, true);
+			return found > 0 ? "" : "No se pudo sacar el juego de " + name + ". Mira si te queda espacio.";
 		}
 	}
 	const Path dest = keepName ? GamesDir() / name : UniquePath(GamesDir(), name);
@@ -538,7 +656,22 @@ bool DeleteGame(const std::string &gameId) {
 	if ((!startsWith(gameId, "Juegos/") && !inProfile) || !GamePath(gameId, &path)) {
 		return false;
 	}
-	return File::IsDirectory(path) ? File::DeleteDirRecursively(path) : File::Delete(path);
+	if (File::IsDirectory(path)) {
+		return File::DeleteDirRecursively(path);
+	}
+	const std::string extension = path.GetFileExtension();
+	if (extension == ".cue" || extension == ".ccd" || extension == ".mds") {
+		// Con el .cue se van sus .bin, que son el juego de verdad. El menú solo enseña uno.
+		const std::string sheet = path.WithReplacedExtension("").GetFilename();
+		std::vector<File::FileInfo> files;
+		File::GetFilesInDir(path.NavigateUp(), &files, "bin:img:mdf:sub:");
+		for (const auto &file : files) {
+			if (!file.isDirectory && startsWith(file.name, sheet)) {
+				File::Delete(file.fullName);
+			}
+		}
+	}
+	return File::Delete(path);
 }
 
 bool DeleteSaves(const std::string &gameId, const std::string &profile) {
@@ -546,15 +679,32 @@ bool DeleteSaves(const std::string &gameId, const std::string &profile) {
 	if (!ValidProfile(profile) || !GamePath(gameId, &path)) {
 		return false;
 	}
-	const std::string code = InfoOf(path, GameInfoFlags::PARAM_SFO)->id;
+	const char *console = ConsoleOfGame(path);
+	const System *system = console ? FindSystem(console) : nullptr;
+	const std::string code = system ? "" : InfoOf(path, GameInfoFlags::PARAM_SFO)->id;
 	bool ok = true;
-	for (const auto &save : SavesOf(profile, code)) {
+	for (const auto &save : SavesOf(profile, path, code, system)) {
 		ok = (save.isDirectory ? File::DeleteDirRecursively(save.fullName) : File::Delete(save.fullName)) && ok;
 	}
 	return ok;
 }
 
 // ---- Jugar ----
+
+// Donde haya puesto el jugador ese botón, o su sitio de siempre.
+static void TouchPosition(const json::JsonGet &positions, const char *name, float x, float y, float xy[2]) {
+	xy[0] = x;
+	xy[1] = y;
+	const JsonNode *pos = positions ? positions.getArray(name) : nullptr;
+	if (pos) {
+		int i = 0;
+		for (const JsonNode *value : pos->value) {
+			if (i < 2 && value->value.getTag() == JSON_NUMBER) {
+				xy[i++] = std::clamp((float)value->value.toNumber() / 100.0f, 0.02f, 0.98f);
+			}
+		}
+	}
+}
 
 static void ApplyTouch(const json::JsonGet &touch) {
 	TouchControlConfig &config = g_Config.GetTouchControlsConfig(DeviceOrientation::Landscape);
@@ -572,19 +722,82 @@ static void ApplyTouch(const json::JsonGet &touch) {
 		button->scale = 1.15f * size;
 		button->x = x;
 		button->y = y;
-		const JsonNode *pos = positions ? positions.getArray(name) : nullptr;
-		if (pos) {
-			float xy[2]{ x, y };
-			int i = 0;
-			for (const JsonNode *value : pos->value) {
-				if (i < 2 && value->value.getTag() == JSON_NUMBER) {
-					xy[i++] = std::clamp((float)value->value.toNumber() / 100.0f, 0.02f, 0.98f);
-				}
+		float xy[2];
+		TouchPosition(positions, name, x, y, xy);
+		button->x = xy[0];
+		button->y = xy[1];
+	}
+}
+
+// Las demás consolas no pasan por la configuración de PPSSPP: tienen su propia pantalla.
+static CoreSettings CoreSettingsFor(const System *system, const char *console, const Path &game, const std::string &profile) {
+	CoreSettings core;
+	core.system = system;
+	const auto discFile = [](const Path &path) {
+		if (File::IsDirectory(path)) {
+			return path / "EBOOT.PBP";
+		}
+		// El motor abre el disco, no la hoja que lo describe. La hoja la busca él al lado.
+		const std::string extension = path.GetFileExtension();
+		return extension == ".ccd" ? path.WithReplacedExtension(".img") : extension == ".mds" ? path.WithReplacedExtension(".mdf") : path;
+	};
+	core.game = discFile(game);
+	core.memoryCard = CoreSavePath(profile, system, game, ".srm");
+	core.saveState = CoreSavePath(profile, system, game, ".state");
+	core.biosDir = g_base / "BIOS";
+	int number = 0;
+	const std::string name = DiscName(game, &number);
+	if (number) {
+		std::vector<File::FileInfo> files;
+		FindGames(game.NavigateUp(), 0, &files);
+		std::map<int, Path> discs;
+		for (const auto &file : files) {
+			int other = 0;
+			if (DiscName(file.fullName, &other) == name && other) {
+				discs.emplace(other, discFile(file.fullName));
 			}
-			button->x = xy[0];
-			button->y = xy[1];
+		}
+		if (discs.size() > 1) {
+			for (const auto &[_, path] : discs) {
+				core.discs.push_back(path);
+			}
 		}
 	}
+
+	const std::string state = GetState();
+	json::JsonReader reader(state.data(), state.size());
+	json::JsonGet touch(JSON_NULL), positions(JSON_NULL);
+	if (reader.ok()) {
+		const json::JsonGet root = reader.root();
+		if (const json::JsonGet g = root.getDict("g")) {
+			core.hires = atoi(g.getStringOr("res", "2x")) > 1;
+			const std::string filter = g.getStringOr("fil", "Suave");
+			core.smooth = filter == "Suave";
+			core.scanlines = filter == "CRT";
+			const std::string aspect = g.getStringOr("asp", "Original");
+			core.aspect = aspect == "Estirada" ? 1 : aspect == "Completa" ? 2 : 0;
+			core.showFps = g.getBoolOr("fps", false);
+		}
+		if (const json::JsonGet a = root.getDict("a")) {
+			core.volume = a.getBoolOr("mute", false) ? 0.0f : std::clamp(a.getInt("vol", 100), 0, 100) / 100.0f;
+		}
+		if (const json::JsonGet sys = root.getDict("sys")) {
+			core.resume = sys.getBoolOr("resume", true);
+		}
+		if (const json::JsonGet all = root.getDict("touch")) {
+			touch = all.getDict(console);
+		}
+	}
+	if (touch) {
+		core.touchSize = std::clamp(touch.getInt("size", 100), 60, 150) / 100.0f;
+		core.touchOpacity = std::clamp(touch.getInt("op", 75), 10, 100) / 100.0f;
+		positions = touch.getDict("pos");
+	}
+	const TouchPlace *places = TouchPlaces(system);
+	for (int i = 0; i < TOUCH_BUTTONS; i++) {
+		TouchPosition(positions, places[i].name, places[i].x, places[i].y, core.touchPos[i]);
+	}
+	return core;
 }
 
 static void ApplySettings() {
@@ -640,6 +853,11 @@ void Boot(const std::string &gameId, const std::string &profile) {
 			g_Config.SetSearchPath(GetSysDirectory(DIRECTORY_SYSTEM));
 			g_Config.UpdateIniLocation();
 			ReloadConfigInPlace();
+		}
+		const char *console = ConsoleOfGame(path);
+		if (const System *system = console ? FindSystem(console) : nullptr) {
+			g_openCore = [settings = CoreSettingsFor(system, console, path, profile)](ScreenManager *manager) { manager->push(CreateCoreScreen(settings)); };
+			return;
 		}
 		ApplySettings();
 		System_PostUIMessage(UIMessage::REQUEST_GAME_BOOT, path.ToString());

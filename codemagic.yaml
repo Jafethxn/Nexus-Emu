@@ -12,3 +12,4 @@ workflows:
       - Nexus-Emu-para-firmar.zip
       - Nexus-Emu.ipa
       - compilacion.log
+      - motores.log

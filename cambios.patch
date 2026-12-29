@@ -77,15 +77,17 @@ index bc521b1..69c671c 100644
  		if (CheatsOrPluginsInEffect())
  			return false;
 diff --git a/UI/CMakeLists.txt b/UI/CMakeLists.txt
-index 2d86374..0487c3c 100644
+index 2d86374..33df56d 100644
 --- a/UI/CMakeLists.txt
 +++ b/UI/CMakeLists.txt
-@@ -55,6 +55,8 @@ list(APPEND UISource
+@@ -55,6 +55,10 @@ list(APPEND UISource
  	GameInfoCache.cpp
  	IAPScreen.cpp
  	IAPScreen.h
 +	NexusBridge.h
 +	NexusBridge.cpp
++	NexusCore.h
++	NexusCore.cpp
  	MainScreen.h
  	MainScreen.cpp
  	GameBrowser.h
