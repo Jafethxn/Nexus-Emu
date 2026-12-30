@@ -17,6 +17,7 @@
 #include <mach-o/dyld.h>
 #endif
 
+#include "Common/Data/Format/PNGLoad.h"
 #include "Common/Data/Text/I18n.h"
 #include "Common/File/FileUtil.h"
 #include "Common/GPU/thin3d.h"
@@ -39,6 +40,8 @@
 #include "UI/NexusBridge.h"
 #include "UI/NexusCore.h"
 #include "UI/NexusPad.h"
+#include "UI/NexusGlass.h"
+#include "UI/NexusPatch.h"
 #include "UI/NexusReport.h"
 
 #include "ext/nexus/libretro.h"
@@ -47,7 +50,8 @@ namespace Nexus {
 
 // ---- Las consolas ----
 
-enum TouchButton { TB_L1, TB_L2, TB_R1, TB_R2, TB_DPAD, TB_FACE, TB_LEFT, TB_RIGHT, TB_SELECT, TB_START, TB_MENU, TB_COUNT };
+enum TouchButton { TB_L1, TB_L2, TB_R1, TB_R2, TB_DPAD, TB_FACE, TB_LEFT, TB_RIGHT, TB_SELECT, TB_START, TB_X, TB_A, TB_B, TB_Y, TB_MENU, TB_COUNT };
+// TB_FACE no se ve: es el centro de A, B, X e Y mientras no se muevan por separado. Los nombres son los de libretro (en PS1, X es el triángulo).
 static constexpr uint32_t Bit(int id) { return 1u << id; }
 
 enum class Faces { SHAPES, FOUR, TWO };
@@ -66,12 +70,14 @@ struct System {
 	TouchPlace places[TOUCH_BUTTONS];
 };
 
-static constexpr uint32_t BASIC = Bit(TB_DPAD) | Bit(TB_FACE) | Bit(TB_SELECT) | Bit(TB_START);
+static constexpr uint32_t BASIC = Bit(TB_DPAD) | Bit(TB_FACE) | Bit(TB_A) | Bit(TB_B) | Bit(TB_SELECT) | Bit(TB_START);
 static constexpr uint32_t SHOULDERS = BASIC | Bit(TB_L1) | Bit(TB_R1);
+static constexpr uint32_t FOUR_FACES = SHOULDERS | Bit(TB_X) | Bit(TB_Y);
 
 // Los sitios son los mismos que LAY en assets/nexus/ajustes.js.
-#define PLACES(l, r, dp, bt, y) { { "l", l, 0.08f }, { "l2", 0.17f, 0.08f }, { "r", r, 0.08f }, { "r2", 0.83f, 0.08f }, { "dp", dp, y }, \
-	{ "bt", bt, y }, { "ls", 0.09f, 0.82f }, { "rs", 0.91f, 0.82f }, { "se", 0.24f, 0.94f }, { "st", 0.76f, 0.94f } }
+#define PLACES(l, r, dp, bt, y) { { "l", l, 0.08f }, { "l2", 0.185f, 0.08f }, { "r", r, 0.08f }, { "r2", 0.815f, 0.08f }, { "dp", dp, y }, \
+	{ "bt", bt, y }, { "ls", 0.09f, 0.82f }, { "rs", 0.91f, 0.82f }, { "se", 0.24f, 0.94f }, { "st", 0.76f, 0.94f }, \
+	{ "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 } }
 
 static const System g_systems[] = {
 	{ "ps1", "PS1", "pcsx_rearmed_libretro", Bit(TB_MENU) - 1, Faces::SHAPES, 4.0f / 3.0f, false, {
@@ -79,10 +85,10 @@ static const System g_systems[] = {
 		{ "pcsx_rearmed_display_fps_v2", "disabled" }, { "pcsx_rearmed_frameskip_type", "disabled" }, { "pcsx_rearmed_drc", "disabled" },
 	}, PLACES(0.07f, 0.93f, 0.09f, 0.91f, 0.46f) },
 	{ "nes", "NES", "fceumm_libretro", BASIC, Faces::TWO, 4.0f / 3.0f, false, {}, PLACES(0.10f, 0.90f, 0.10f, 0.90f, 0.60f) },
-	{ "snes", "SNES", "bsnes_libretro", SHOULDERS, Faces::FOUR, 4.0f / 3.0f, false, {}, PLACES(0.10f, 0.90f, 0.10f, 0.90f, 0.55f) },
+	{ "snes", "SNES", "bsnes_libretro", FOUR_FACES, Faces::FOUR, 4.0f / 3.0f, false, {}, PLACES(0.10f, 0.90f, 0.10f, 0.90f, 0.55f) },
 	{ "gb", "GB", "mgba_libretro", BASIC, Faces::TWO, 10.0f / 9.0f, false, {}, PLACES(0.10f, 0.90f, 0.10f, 0.90f, 0.60f) },
 	{ "gba", "GBA", "mgba_libretro", SHOULDERS, Faces::TWO, 3.0f / 2.0f, false, {}, PLACES(0.10f, 0.90f, 0.10f, 0.90f, 0.60f) },
-	{ "nds", "NDS", "melonds_libretro", SHOULDERS, Faces::FOUR, 4.0f / 3.0f, true, {
+	{ "nds", "NDS", "melonds_libretro", FOUR_FACES, Faces::FOUR, 4.0f / 3.0f, true, {
 		{ "melonds_console_mode", "DS" }, { "melonds_boot_directly", "enabled" }, { "melonds_screen_layout", "Top/Bottom" }, { "melonds_screen_gap", "0" },
 		{ "melonds_touch_mode", "Touch" }, { "melonds_threaded_renderer", "enabled" }, { "melonds_jit_enable", "disabled" }, { "melonds_opengl_renderer", "disabled" },
 	}, PLACES(0.07f, 0.93f, 0.08f, 0.92f, 0.62f) },
@@ -98,7 +104,20 @@ const System *FindSystem(std::string_view name) {
 }
 
 const char *SystemFolder(const System *system) { return system->folder; }
-const TouchPlace *TouchPlaces(const System *system) { return system->places; }
+
+const char *const g_layoutNames[LAYOUTS] = { "h", "hm", "v", "vm" };
+
+// En vertical el juego va arriba y los botones debajo. Con dos pantallas queda menos sitio.
+#define UPRIGHT(l, l2, r2, r, top, dpx, y, sticks, bottom) { { "l", l, top }, { "l2", l2, top }, { "r", r, top }, { "r2", r2, top }, { "dp", dpx, y }, \
+	{ "bt", 1.0f - dpx, y }, { "ls", 0.27f, sticks }, { "rs", 0.73f, sticks }, { "se", 0.30f, bottom }, { "st", 0.70f, bottom }, \
+	{ "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 } }
+
+const TouchPlace *TouchPlaces(const System *system, bool portrait) {
+	static const TouchPlace ps1[TOUCH_BUTTONS] = UPRIGHT(0.14f, 0.38f, 0.62f, 0.86f, 0.475f, 0.21f, 0.62f, 0.81f, 0.935f);
+	static const TouchPlace one[TOUCH_BUTTONS] = UPRIGHT(0.15f, 0.40f, 0.60f, 0.85f, 0.575f, 0.21f, 0.735f, 0.80f, 0.905f);
+	static const TouchPlace two[TOUCH_BUTTONS] = UPRIGHT(0.15f, 0.40f, 0.60f, 0.85f, 0.720f, 0.21f, 0.835f, 0.80f, 0.955f);
+	return !portrait ? system->places : system->twoScreens ? two : system->touch & Bit(TB_LEFT) ? ps1 : one;
+}
 
 // ---- El motor, en su propio hilo ----
 
@@ -124,6 +143,8 @@ struct Api {
 	void (*retro_unload_game)();
 	void *(*retro_get_memory_data)(unsigned);
 	size_t (*retro_get_memory_size)(unsigned);
+	void (*retro_cheat_reset)();  // Estos dos pueden faltar.
+	void (*retro_cheat_set)(unsigned, bool, const char *);
 };
 
 static std::string LibraryPath(const char *library) {
@@ -158,18 +179,22 @@ static std::string LoadLibrary(const char *library, const Api **out) {
 		GET(retro_set_controller_port_device) GET(retro_reset) GET(retro_run) GET(retro_serialize_size) GET(retro_serialize)
 		GET(retro_unserialize) GET(retro_load_game) GET(retro_unload_game) GET(retro_get_memory_data) GET(retro_get_memory_size)
 #undef GET
+		api.retro_cheat_reset = (decltype(api.retro_cheat_reset))dlsym(handle, "retro_cheat_reset");
+		api.retro_cheat_set = (decltype(api.retro_cheat_set))dlsym(handle, "retro_cheat_set");
 		found = loaded.emplace(library, api).first;
 	}
 	*out = &found->second;
 	return "";
 }
 
-enum class Order { NONE, SAVE, LOAD, RESET, DISC };
+enum class Order { NONE, SAVE, LOAD, RESET, DISC, CHEATS };
+
+Path PointPhoto(const Path &point) { return point.WithExtraExtension(".png"); }
 
 // Solo puede haber uno: los motores guardan su estado en variables globales.
 class Core {
 public:
-	explicit Core(const CoreSettings &settings) : settings_(settings) {}
+	explicit Core(const CoreSettings &settings) : settings_(settings), cheats_(settings.cheats) {}
 	~Core() { Stop(); }
 
 	void Start() {
@@ -195,8 +220,17 @@ public:
 		}
 	}
 
-	void Give(Order order, int disc = 0) {
-		orderDisc_ = disc;
+	// number: el disco, o el punto.
+	void NewCheats(const std::vector<std::string> &cheats) {
+		{
+			std::lock_guard<std::mutex> guard(lock_);
+			newCheats_ = cheats;
+		}
+		Give(Order::CHEATS);
+	}
+
+	void Give(Order order, int number = 0) {
+		orderNumber_ = number;
 		order_ = order;
 	}
 
@@ -441,12 +475,72 @@ private:
 
 	bool SaveState() {
 		std::vector<uint8_t> state(api_->retro_serialize_size());
-		return !state.empty() && api_->retro_serialize(state.data(), state.size()) && WriteFile(settings_.saveState, state.data(), state.size());
+		if (state.empty() || !api_->retro_serialize(state.data(), state.size())) {
+			return false;
+		}
+		// Primero aparte: los de antes solo se mueven si este se ha escrito bien.
+		const Path fresh = settings_.points[0].WithExtraExtension(".nuevo");
+		if (!WriteFile(fresh, state.data(), state.size())) {
+			return false;
+		}
+		for (int i = POINTS - 1; i > 0; i--) {
+			if (File::Exists(settings_.points[i - 1])) {
+				File::Delete(settings_.points[i], true);
+				File::Rename(settings_.points[i - 1], settings_.points[i]);
+				File::Delete(PointPhoto(settings_.points[i]), true);
+				if (File::Exists(PointPhoto(settings_.points[i - 1]))) {
+					File::Rename(PointPhoto(settings_.points[i - 1]), PointPhoto(settings_.points[i]));
+				}
+			}
+		}
+		if (!File::Rename(fresh, settings_.points[0])) {
+			return false;
+		}
+		// La foto, de lo último que se dibujó, a la mitad si es grande.
+		std::vector<uint32_t> photo;
+		int width, height;
+		{
+			std::lock_guard<std::mutex> guard(lock_);
+			const std::vector<uint32_t> &from = frame_.size() == (size_t)frameWidth_ * frameHeight_ && !frame_.empty() ? frame_ : drawing_;
+			if (from.size() < (size_t)frameWidth_ * frameHeight_ || !frameWidth_) {
+				return true;
+			}
+			const int step = frameWidth_ > 400 ? 2 : 1;
+			width = frameWidth_ / step;
+			height = frameHeight_ / step;
+			photo.resize((size_t)width * height);
+			for (int y = 0; y < height; y++) {
+				for (int x = 0; x < width; x++) {
+					photo[(size_t)y * width + x] = from[(size_t)y * step * frameWidth_ + x * step];
+				}
+			}
+		}
+		pngSave(PointPhoto(settings_.points[0]), photo.data(), width, height, 4);
+		return true;
 	}
 
-	bool LoadState() {
+	bool LoadState(int point) {
 		std::string state;
-		return File::ReadBinaryFileToString(settings_.saveState, &state) && api_->retro_unserialize(state.data(), state.size());
+		if (point < 0 || point >= POINTS || !File::ReadBinaryFileToString(settings_.points[point], &state) || !api_->retro_unserialize(state.data(), state.size())) {
+			return false;
+		}
+		File::FileInfo info;
+		if (File::GetFileInfo(settings_.points[point], &info)) {
+			PointLoaded(settings_.pointKey + "\t" + std::to_string(info.mtime));
+		}
+		return true;
+	}
+
+	void SetCheats() {
+		if (cheats_.empty() || !api_->retro_cheat_set) {
+			return;
+		}
+		if (api_->retro_cheat_reset) {
+			api_->retro_cheat_reset();
+		}
+		for (int i = 0; i < (int)cheats_.size(); i++) {
+			api_->retro_cheat_set(i, true, cheats_[i].c_str());
+		}
 	}
 
 	void Obey(Order order) {
@@ -455,13 +549,26 @@ private:
 			Notice(SaveState() ? "Punto guardado" : "No se pudo guardar");
 			break;
 		case Order::LOAD:
-			Notice(LoadState() ? "Punto cargado" : "No hay ningún punto guardado");
+			Notice(LoadState(orderNumber_) ? "Punto cargado" : "Ese punto no se puede cargar");
 			break;
+		case Order::CHEATS: {
+			const bool had = !cheats_.empty();
+			{
+				std::lock_guard<std::mutex> guard(lock_);
+				cheats_ = newCheats_;
+			}
+			if (had && cheats_.empty() && api_->retro_cheat_reset) {
+				api_->retro_cheat_reset();
+			}
+			SetCheats();
+			break;
+		}
 		case Order::RESET:
 			api_->retro_reset();
+			SetCheats();
 			break;
 		case Order::DISC: {
-			const int disc = orderDisc_;
+			const int disc = orderNumber_;
 			if (disk_.set_eject_state && disc >= 0 && disc < (int)settings_.discs.size()) {
 				retro_game_info info{};
 				const std::string path = settings_.discs[disc].ToString();
@@ -503,6 +610,13 @@ private:
 		if (!ps1) {
 			// Los discos se leen poco a poco. Los cartuchos, de una vez.
 			File::ReadBinaryFileToString(settings_.game, &rom);
+			for (const Path &file : settings_.patches) {
+				std::string patch;
+				const std::string error = File::ReadBinaryFileToString(file, &patch) ? ApplyPatch(patch, &rom) : "No se puede leer.";
+				if (!error.empty()) {
+					Notice(file.GetFilename() + ": " + error);
+				}
+			}
 			info.data = rom.data();
 			info.size = rom.size();
 		}
@@ -530,7 +644,7 @@ private:
 		soundRate_ = av.timing.sample_rate;
 		System_AudioPushSamples(nullptr, 0, 0.0f);
 
-		bool resume = settings_.resume && !settings_.fresh && File::Exists(settings_.saveState);
+		bool resume = settings_.point >= 0 && File::Exists(settings_.points[std::min(settings_.point, POINTS - 1)]);
 		double next = time_now_d(), second = next;
 		int count = 0, total = 0;
 		bool waiting = false;
@@ -563,9 +677,12 @@ private:
 			frames = ++total;
 			if (resume && total == 2) {
 				resume = false;  // El motor necesita haber arrancado antes de cargar.
-				if (!LoadState()) {
-					WARN_LOG(Log::System, "Motor: el punto guardado no vale");
+				if (!LoadState(settings_.point)) {
+					Notice("Ese punto no se puede cargar. Empiezas desde el principio.");
 				}
+			}
+			if (total == 3) {
+				SetCheats();
 			}
 			if (total % 300 == 0) {
 				ReportTick();
@@ -599,12 +716,13 @@ private:
 	}
 
 	const CoreSettings settings_;
+	std::vector<std::string> cheats_;  // Solo en el hilo del motor.
 	std::string saveDir_;
 	pthread_t thread_{};
 	bool started_ = false;
 	std::atomic<bool> quit_{};
 	std::atomic<Order> order_{ Order::NONE };
-	std::atomic<int> orderDisc_{};
+	std::atomic<int> orderNumber_{};
 
 	// Solo en el hilo del motor.
 	std::vector<uint32_t> drawing_;
@@ -624,6 +742,7 @@ private:
 
 	std::mutex lock_;  // Protege lo de abajo.
 	std::vector<uint32_t> frame_;
+	std::vector<std::string> newCheats_;
 	int frameWidth_ = 0;
 	int frameHeight_ = 0;
 	bool frameNew_ = false;
@@ -636,20 +755,44 @@ Core *Core::self_;
 // ---- La pantalla ----
 
 // Anchos en partes de la pantalla. Los mismos que TB en assets/nexus/ajustes.js.
-static const float g_widths[TB_COUNT] = { 0.11f, 0.11f, 0.11f, 0.11f, 0.15f, 0.16f, 0.12f, 0.12f, 0.08f, 0.08f, 0.06f };
-static const float g_ratios[TB_COUNT] = { 0.467f, 0.467f, 0.467f, 0.467f, 1.0f, 1.0f, 1.0f, 1.0f, 0.4f, 0.4f, 0.7f };
+static const float g_widths[TB_COUNT] = { 0.105f, 0.105f, 0.105f, 0.105f, 0.15f, 0.16f, 0.12f, 0.12f, 0.08f, 0.08f, 0.055f, 0.055f, 0.055f, 0.055f, 0.046f };
+static const float g_ratios[TB_COUNT] = { 0.467f, 0.467f, 0.467f, 0.467f, 1.0f, 1.0f, 1.0f, 1.0f, 0.42f, 0.42f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+
+static bool IsFace(int button) { return button >= TB_X && button <= TB_Y; }
+
+// Una forma que se puede elegir al mover los botones.
+class ShapeChoice : public UI::Clickable {
+public:
+	ShapeChoice(int shape, std::function<int()> chosen, UI::LayoutParams *layoutParams) : Clickable(layoutParams), shape_(shape), chosen_(std::move(chosen)) {}
+	void GetContentDimensions(const UIContext &dc, float &w, float &h) const override { w = 44.0f; h = 52.0f; }
+	std::string DescribeText() const override { return "Forma"; }
+	void Draw(UIContext &dc) override {
+		const bool on = chosen_() == shape_;
+		if (on || HasFocus()) {
+			dc.FillRoundRect(UI::Drawable(colorAlpha(0xFFFFFF, on ? 0.28f : 0.14f)), bounds_, 10.0f);
+		}
+		const float ratio = ShapeRatio(shape_), side = 31.0f / std::sqrt(ratio);
+		DrawArt(dc, shape_, false, Bounds::FromCenterWH(bounds_.centerX(), bounds_.centerY(), side, side * ratio), 0xFFFFFFFF);
+	}
+private:
+	int shape_;
+	std::function<int()> chosen_;
+};
 
 class CoreScreen : public UIScreen {
 public:
 	explicit CoreScreen(const CoreSettings &settings) : settings_(settings), core_(settings) {
 		SetCorePlaying(true);
+		SetPortraitAllowed(settings.rotate);
 		ReportPlaying(std::string(settings.system->name) + ": " + settings.game.GetFilename());
 		core_.lastSeen = time_now_d();
 		core_.Start();
 	}
 	~CoreScreen() override {
 		core_.Stop();
+		ClosePause();
 		SetCorePlaying(false);
+		SetPortraitAllowed(false);
 		ReportPlaying("");
 		if (texture_) {
 			texture_->Release();
@@ -673,6 +816,13 @@ public:
 			nearest_ = nullptr;
 		}
 		UIScreen::deviceLost();
+	}
+
+	void resized() override {
+		// Al girar el iPhone, los botones cambian de sitio bajo los dedos.
+		ReleaseAll();
+		dragging_ = false;
+		UIScreen::resized();
 	}
 
 	void sendMessage(UIMessage message, const char *value) override {
@@ -762,7 +912,7 @@ public:
 		Finger &finger = fingers_[touch.id];
 		if (touch.flags & TouchInputFlags::DOWN) {
 			finger.button = Hit(touch.x, touch.y);
-			if (settings_.system->twoScreens && !OnButton(touch.x, touch.y) && lower_.Contains(touch.x, touch.y)) {
+			if (settings_.system->twoScreens && !OnButton(touch.x, touch.y) && lower_.w > 0.0f && lower_.Contains(touch.x, touch.y)) {
 				finger.button = STYLUS;
 			}
 			finger.down = true;
@@ -801,21 +951,52 @@ protected:
 		if (!menu_) {
 			return;
 		}
-		LinearLayout *list = root_->Add(new LinearLayout(ORIENT_VERTICAL, new AnchorLayoutParams(340.0f, WRAP_CONTENT, g_display.dp_xres * 0.5f, g_display.dp_yres * 0.5f, NONE, NONE, Centering::Both)));
-		list->SetSpacing(6.0f);
-		if (failed_) {
-			list->Add(new TextView(core_.Error(), ALIGN_CENTER | FLAG_WRAP_TEXT, true, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
-		} else {
-			list->Add(new Choice("Seguir jugando"))->OnClick.Add([this](EventParams &) { SetMenu(false); });
-			list->Add(new Choice("Guardar punto"))->OnClick.Add([this](EventParams &) { core_.Give(Order::SAVE); SetMenu(false); });
-			list->Add(new Choice("Cargar punto"))->OnClick.Add([this](EventParams &) { core_.Give(Order::LOAD); SetMenu(false); });
-			for (int i = 0; i < (int)settings_.discs.size(); i++) {
-				list->Add(new Choice("Poner el disco " + std::to_string(i + 1)))->OnClick.Add([this, i](EventParams &) { core_.Give(Order::DISC, i); SetMenu(false); });
-			}
-			list->Add(new Choice("Mover los botones"))->OnClick.Add([this](EventParams &) { StartEdit(); });
-			list->Add(new Choice("Reiniciar"))->OnClick.Add([this](EventParams &) { core_.Give(Order::RESET); SetMenu(false); });
+		if (WebPause()) {
+			return;
 		}
-		list->Add(new Choice("Salir al menú"))->OnClick.Add([this](EventParams &) { TriggerFinish(DR_OK); });
+		std::vector<std::pair<std::string, std::function<void()>>> items;
+		if (points_) {
+			for (int i = 0; i < POINTS; i++) {
+				File::FileInfo info;
+				if (File::GetFileInfo(settings_.points[i], &info) && info.exists) {
+					items.push_back({ (i ? "Punto de " : "El último, de ") + Ago(info.mtime), [this, i] { core_.Give(Order::LOAD, i); SetMenu(false); } });
+				}
+			}
+			if (items.empty()) {
+				items.push_back({ "Aún no hay ningún punto", [] {} });
+			}
+			items.push_back({ "Volver", [this] { points_ = false; RecreateViews(); } });
+		} else if (!failed_) {
+			items.push_back({ "Seguir jugando", [this] { SetMenu(false); } });
+			items.push_back({ "Guardar punto", [this] { core_.Give(Order::SAVE); SetMenu(false); } });
+			items.push_back({ "Cargar punto", [this] { points_ = true; RecreateViews(); } });
+			for (int i = 0; i < (int)settings_.discs.size(); i++) {
+				items.push_back({ "Poner el disco " + std::to_string(i + 1), [this, i] { core_.Give(Order::DISC, i); SetMenu(false); } });
+			}
+			items.push_back({ "Mover los botones", [this] { StartEdit(false); } });
+			items.push_back({ settings_.system->twoScreens ? "Mover las pantallas" : "Mover la pantalla", [this] { StartEdit(true); } });
+			items.push_back({ "Reiniciar", [this] { core_.Give(Order::RESET); SetMenu(false); } });
+		}
+		if (!points_) {
+			items.push_back({ "Salir al menú", [this] { TriggerFinish(DR_OK); } });
+		}
+		// En horizontal, a lo alto no caben todos.
+		const int columns = !Portrait() && items.size() > 5 ? 2 : 1;
+		LinearLayout *box = root_->Add(new LinearLayout(ORIENT_VERTICAL, new AnchorLayoutParams(columns * 300.0f + 40.0f, WRAP_CONTENT, g_display.dp_xres * 0.5f, g_display.dp_yres * 0.5f, NONE, NONE, Centering::Both)));
+		box->SetSpacing(6.0f);
+		if (failed_) {
+			box->Add(new TextView(core_.Error(), ALIGN_CENTER | FLAG_WRAP_TEXT, true, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+		}
+		LinearLayout *sides = box->Add(new LinearLayout(ORIENT_HORIZONTAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+		sides->SetSpacing(6.0f);
+		const size_t half = (items.size() + columns - 1) / columns;
+		for (int c = 0; c < columns; c++) {
+			LinearLayout *list = sides->Add(new LinearLayout(ORIENT_VERTICAL, new LinearLayoutParams(1.0f)));
+			list->SetSpacing(6.0f);
+			for (size_t i = c * half; i < std::min(items.size(), (c + 1) * half); i++) {
+				list->Add(new Choice(items[i].first))->OnClick.Add([func = items[i].second](EventParams &) { func(); });
+			}
+		}
 	}
 
 	void DrawBackground(UIContext &dc) override {
@@ -826,9 +1007,21 @@ protected:
 		dc.Flush();
 		DrawGame(dc, screen);
 		if (editing_) {
-			dc.FillRect(UI::Drawable(0x90000000), screen);
+			dc.FillRect(UI::Drawable(editScreens_ ? 0x50000000 : 0x90000000), screen);
 			dc.Flush();
-			DrawTouch(dc);
+			if (!editScreens_) {
+				DrawTouch(dc);
+			} else if (selected_ >= 0 && spots_[selected_].w > 0.0f) {
+				const Bounds &b = spots_[selected_];
+				for (const Bounds &side : { Bounds(b.x, b.y, b.w, 3.0f), Bounds(b.x, b.y2() - 3.0f, b.w, 3.0f), Bounds(b.x, b.y, 3.0f, b.h), Bounds(b.x2() - 3.0f, b.y, 3.0f, b.h) }) {
+					dc.FillRect(UI::Drawable(0xFF6BD98F), side);
+				}
+				dc.Flush();
+			}
+			if (bar_ && bar_->GetVisibility() == UI::V_VISIBLE) {
+				dc.FillRect(UI::Drawable(0xD0101010), bar_->GetBounds().Expand(8.0f));  // Que se lea con el juego detrás.
+				dc.Flush();
+			}
 			return;
 		}
 		if (menu_) {
@@ -837,13 +1030,14 @@ protected:
 			return;
 		}
 		if (PadInUse()) {
-			DrawPad(dc, screen);
+			const float top = Portrait() ? SafeTop() : 0.0f;
+			DrawPad(dc, Bounds(screen.x, screen.y + top, screen.w, screen.h - top));
 		} else {
 			DrawTouch(dc);
 		}
 		const FontStyle &font = dc.GetTheme().uiFont;
 		if (settings_.showFps) {
-			dc.DrawTextShadow(font, std::to_string(core_.fps) + " FPS", screen.x + screen.w * 0.24f, screen.y + 8.0f, 0xFFFFFFFF);
+			dc.DrawTextShadow(font, std::to_string(core_.fps) + " FPS", screen.x + (Portrait() ? 12.0f : screen.w * 0.24f), screen.y + 8.0f + (Portrait() ? SafeTop() : 0.0f), 0xFFFFFFFF);
 		}
 		if (time_now_d() < noticeUntil_) {
 			dc.DrawTextShadow(font, notice_, screen.centerX(), screen.y2() - 40.0f, 0xFFFFFFFF, ALIGN_CENTER);
@@ -899,6 +1093,12 @@ private:
 
 	void SetMenu(bool open) {
 		menu_ = open;
+		if (!open) {
+			ClosePause();
+		} else if (HasPauseMenu() && !failed_) {
+			OpenWebPause();
+		}
+		points_ = false;
 		core_.paused = open;
 		ReleaseAll();
 		RecreateViews();
@@ -913,26 +1113,79 @@ private:
 		Send();
 	}
 
-	Bounds BoundsOf(int button) const {
-		// El botón del menú no se mueve: tiene que encontrarse siempre.
-		const float cx = button == TB_MENU ? 0.5f : settings_.touchPos[button][0], cy = button == TB_MENU ? 0.06f : settings_.touchPos[button][1];
-		const float w = g_widths[button] * screen_.w * (button == TB_MENU ? 1.0f : settings_.touchSize * settings_.touchScale[button]);
-		const float h = w * g_ratios[button];
-		return Bounds::FromCenterWH(screen_.x + cx * screen_.w, screen_.y + cy * screen_.h, w, h);
+	bool Portrait() const { return screen_.h > screen_.w * 1.1f; }
+	static float SafeTop() { return System_GetPropertyFloat(SYSPROP_DISPLAY_SAFE_INSET_TOP); }
+	CoreSettings::Buttons &Buttons() { return settings_.buttons[Portrait()]; }
+	const CoreSettings::Buttons &Buttons() const { return settings_.buttons[Portrait()]; }
+
+	// Dónde está un botón de la derecha que sigue con los demás, visto desde el centro de todos y en partes del lado largo.
+	void FaceOffset(int button, float *dx, float *dy) const {
+		if (settings_.system->faces == Faces::TWO) {
+			*dx = button == TB_A ? 0.041f : -0.041f;
+			*dy = button == TB_A ? -0.023f : 0.023f;
+		} else {
+			*dx = button == TB_A ? 0.0512f : button == TB_Y ? -0.0512f : 0.0f;
+			*dy = button == TB_B ? 0.0512f : button == TB_X ? -0.0512f : 0.0f;
+		}
+	}
+	bool Loose(int button) const { return !IsFace(button) || Buttons().pos[button][0] > 0.0f; }
+
+	// Lo suelta de los demás, justo donde se ve ahora.
+	void Free(int button) {
+		if (!Loose(button)) {
+			const Bounds b = BoundsOf(button);
+			Buttons().pos[button][0] = (b.centerX() - screen_.x) / screen_.w;
+			Buttons().pos[button][1] = (b.centerY() - screen_.y) / screen_.h;
+			Buttons().scale[button] *= Buttons().scale[TB_FACE];
+		}
 	}
 
+	Bounds BoundsOf(int button) const {
+		// El botón del menú no se mueve: tiene que encontrarse siempre.
+		const bool menu = button == TB_MENU, loose = menu || Loose(button);
+		const float menuY = !Portrait() ? 0.06f : settings_.system->twoScreens ? 0.955f : settings_.system->touch & Bit(TB_LEFT) ? 0.935f : 0.905f;
+		const float *place = menu ? nullptr : Buttons().pos[loose ? button : TB_FACE];
+		// El tamaño sale del lado largo, para que un botón mida lo mismo en vertical.
+		const float side = std::max(screen_.w, screen_.h);
+		const float scale = menu ? 1.0f : settings_.touchSize * Buttons().scale[button] * (loose ? 1.0f : Buttons().scale[TB_FACE]);
+		float x = screen_.x + (menu ? 0.5f : place[0]) * screen_.w, y = screen_.y + (menu ? menuY : place[1]) * screen_.h;
+		if (!loose) {
+			float dx, dy;
+			FaceOffset(button, &dx, &dy);
+			x += dx * side * scale;
+			y += dy * side * scale;
+		}
+		float w = g_widths[button] * side * scale * (IsFace(button) && settings_.system->faces == Faces::TWO ? 1.25f : 1.0f), h = w * g_ratios[button];
+		const int shape = menu ? SHAPE_ORIGINAL : Buttons().shape[button];
+		if (shape != SHAPE_ORIGINAL && Shaped(button)) {
+			// Con otra forma, ocupa más o menos lo mismo.
+			const float area = std::sqrt(w * h), ratio = std::sqrt(ShapeRatio(shape));
+			w = area / ratio;
+			h = area * ratio;
+		}
+		return Bounds::FromCenterWH(x, y, w, h);
+	}
+
+	// La cruceta y las palancas tienen su forma.
+	static bool Shaped(int button) { return button != TB_DPAD && button != TB_FACE && button != TB_LEFT && button != TB_RIGHT && button != TB_MENU; }
 	bool Has(int button) const { return button == TB_MENU || (settings_.system->touch & Bit(button)); }
+
+	// Lo lejos que está un punto del centro de un botón: 1 es su borde.
+	float Reach(int button, float x, float y) const {
+		const Bounds b = BoundsOf(button);
+		const float dx = std::fabs(x - b.centerX()) / (b.w * 0.5f), dy = std::fabs(y - b.centerY()) / (b.h * 0.5f);
+		return IsFace(button) ? std::hypot(dx, dy) : std::max(dx, dy);
+	}
 
 	int Hit(float x, float y) const {
 		int best = -1;
 		float bestDistance = 1.0f;
 		for (int i = 0; i < TB_COUNT; i++) {
-			if (!Has(i)) {
+			if (!Has(i) || i == TB_FACE) {
 				continue;
 			}
-			const Bounds b = BoundsOf(i);
-			const float grow = i == TB_MENU ? 1.0f : 1.3f;  // Un poco más de lo que se ve, que el dedo tapa.
-			const float distance = std::max(std::fabs(x - b.centerX()) / (b.w * 0.5f * grow), std::fabs(y - b.centerY()) / (b.h * 0.5f * grow));
+			// Un poco más de lo que se ve, que el dedo tapa. Los de la derecha, más: entre ellos no hay huecos.
+			const float distance = Reach(i, x, y) / (i == TB_MENU ? 1.0f : IsFace(i) ? 1.9f : 1.3f);
 			if (distance < bestDistance) {
 				best = i;
 				bestDistance = distance;
@@ -947,55 +1200,423 @@ private:
 		return button >= 0 && BoundsOf(button).Contains(x, y);
 	}
 
+	// ---- La pausa que enseña el menú de la app ----
+
+	bool WebPause() const { return HasPauseMenu() && !failed_; }
+
+	void OpenWebPause() {
+		SavePhoto();
+		PauseInfo info;
+		const size_t tab = settings_.pointKey.find('\t');
+		info.console = settings_.system->name;
+		info.profile = settings_.pointKey.substr(0, tab);
+		info.gameId = tab == std::string::npos ? "" : settings_.pointKey.substr(tab + 1);
+		info.discs = (int)settings_.discs.size();
+		for (int i = 0; i < POINTS; i++) {
+			File::FileInfo file;
+			if (File::GetFileInfo(settings_.points[i], &file) && file.exists) {
+				info.points.push_back({ (uint64_t)file.mtime, i, PointPhoto(settings_.points[i]) });
+			}
+		}
+		OpenPause(info, [this](const std::string &action, int number) {
+			if (action == "resume") {
+				SetMenu(false);
+			} else if (action == "save") {
+				core_.Give(Order::SAVE);
+				SetMenu(false);
+			} else if (action == "load") {
+				core_.Give(Order::LOAD, number);
+				SetMenu(false);
+			} else if (action == "disc") {
+				core_.Give(Order::DISC, number);
+				SetMenu(false);
+			} else if (action == "reset") {
+				core_.Give(Order::RESET);
+				SetMenu(false);
+			} else if (action == "buttons" || action == "screen") {
+				ClosePause();
+				StartEdit(action == "screen");
+			} else if (action == "apply") {
+				Refresh();
+			} else if (action == "exit") {
+				ClosePause();
+				TriggerFinish(DR_OK);
+			}
+		});
+	}
+
+	// Los ajustes que se cambian sin salir del juego.
+	void Refresh() {
+		const CoreSettings now = RefreshCoreSettings(settings_);
+		settings_.smooth = now.smooth;
+		settings_.scanlines = now.scanlines;
+		settings_.aspect = now.aspect;
+		settings_.crop = now.crop;
+		settings_.showFps = now.showFps;
+		settings_.touchOpacity = now.touchOpacity;
+		settings_.touchSize = now.touchSize;
+		settings_.buttons[0] = now.buttons[0];
+		settings_.buttons[1] = now.buttons[1];
+		for (int i = 0; i < LAYOUTS; i++) {
+			settings_.screens[i][0] = now.screens[i][0];
+			settings_.screens[i][1] = now.screens[i][1];
+		}
+		if (!settings_.crop) {
+			cropX_ = cropY_ = 0.0f;
+		}
+		if (settings_.cheats != now.cheats) {
+			settings_.cheats = now.cheats;
+			core_.NewCheats(now.cheats);
+		}
+	}
+
+	// Lo que se veía al parar, para ponerlo detrás de la pausa.
+	void SavePhoto() {
+		const int w = Portrait() ? 360 : 720, h = std::max(1, (int)(w * screen_.h / screen_.w));
+		std::vector<uint32_t> photo((size_t)w * h, 0xFF000000);
+		if (pixels_.size() >= (size_t)width_ * height_ && width_ > 0) {
+			const int first = Screens() == 2 && spots_[0].w < spots_[1].w ? 1 : 0;
+			for (int n = 0; n < Screens(); n++) {
+				const int i = n ? !first : first;
+				const Bounds &b = spots_[i];
+				if (b.w <= 0.0f) {
+					continue;
+				}
+				const float u1 = Screens() == 2 ? 0.0f : cropX_, u2 = 1.0f - u1, v1 = Screens() == 2 ? i * 0.5f : cropY_, v2 = Screens() == 2 ? v1 + 0.5f : 1.0f - cropY_;
+				for (int y = 0; y < h; y++) {
+					const float fy = ((y + 0.5f) / h * screen_.h + screen_.y - b.y) / b.h;
+					if (fy < 0.0f || fy >= 1.0f) {
+						continue;
+					}
+					const int sy = std::min(height_ - 1, (int)((v1 + (v2 - v1) * fy) * height_));
+					for (int x = 0; x < w; x++) {
+						const float fx = ((x + 0.5f) / w * screen_.w + screen_.x - b.x) / b.w;
+						if (fx >= 0.0f && fx < 1.0f) {
+							photo[(size_t)y * w + x] = pixels_[(size_t)sy * width_ + std::min(width_ - 1, (int)((u1 + (u2 - u1) * fx) * width_))];
+						}
+					}
+				}
+			}
+		}
+		pngSave(PausePhoto("juego"), photo.data(), w, h, 4);
+	}
+
 	// ---- Mover los botones en medio de la partida ----
 
-	void StartEdit() {
+	void StartEdit(bool screens) {
 		editing_ = true;
-		selected_ = -1;
+		editScreens_ = screens;
+		editPad_ = !PadNow().name.empty();
+		selected_ = screens ? 0 : -1;
 		dragging_ = false;
 		RecreateViews();
 	}
 
 	void FinishEdit() {
+		SaveEdit();
+		editing_ = false;
+		editScreens_ = false;
+		SetMenu(false);
+	}
+
+	void SaveEdit() {
 		TouchEdit edit;
 		edit.console = settings_.system->name;
-		for (int i = 0; i < TOUCH_BUTTONS; i++) {
-			if (Has(i)) {
-				edit.buttons.push_back({ TouchPlaces(settings_.system)[i].name, settings_.touchPos[i][0], settings_.touchPos[i][1], settings_.touchScale[i] });
+		const size_t tab = settings_.pointKey.find('\t');
+		edit.game = tab == std::string::npos ? "" : settings_.pointKey.substr(tab + 1);
+		if (editScreens_) {
+			edit.layout = g_layoutNames[Layout()];
+			for (const ScreenSpot &spot : settings_.screens[Layout()]) {
+				if (spot.set) {
+					edit.screens.push_back({ spot.x, spot.y, spot.w });
+				}
+			}
+		} else {
+			edit.portrait = Portrait();
+			for (int i = 0; i < TOUCH_BUTTONS; i++) {
+				if (Has(i) && Loose(i)) {
+					edit.buttons.push_back({ TouchPlaces(settings_.system, false)[i].name, Buttons().pos[i][0], Buttons().pos[i][1], Buttons().scale[i], Buttons().shape[i] });
+				}
 			}
 		}
 		TouchEdited(edit);
-		editing_ = false;
-		SetMenu(false);
+	}
+
+	// ---- Dónde va cada pantalla del juego ----
+
+	int Screens() const { return settings_.system->twoScreens ? 2 : 1; }
+	int Layout() const { return (Portrait() ? LAYOUT_V : LAYOUT_H) + ((editing_ ? editPad_ : PadInUse()) ? 1 : 0); }
+
+	// La forma de una pantalla, alto entre ancho.
+	float Tall() const { return settings_.system->twoScreens ? 0.75f : (1.0f - 2.0f * cropY_) / (settings_.system->aspect * (1.0f - 2.0f * cropX_)); }
+
+	// El diseño de serie. big: la que va en grande con dos pantallas, o -1 si van iguales.
+	void Automatic(Bounds out[2], int big = -1) const {
+		const bool pad = Layout() & 1;
+		const float left = System_GetPropertyFloat(SYSPROP_DISPLAY_SAFE_INSET_LEFT), right = System_GetPropertyFloat(SYSPROP_DISPLAY_SAFE_INSET_RIGHT);
+		const float gap = 3.0f, tall = Tall();
+		out[1] = Bounds(0.0f, 0.0f, 0.0f, 0.0f);
+		if (Portrait()) {
+			const float top = screen_.y + SafeTop() + (pad ? 44.0f : 6.0f), bottom = screen_.y2() - System_GetPropertyFloat(SYSPROP_DISPLAY_SAFE_INSET_BOTTOM);
+			if (Screens() == 1) {
+				const float w = screen_.w, h = w * tall;
+				out[0] = Bounds(screen_.x, pad ? std::max(top, (top + bottom - h) * 0.5f) : top, w, h);
+				return;
+			}
+			const float room = (pad ? bottom : screen_.y + screen_.h * 0.69f) - top - gap;
+			float w[2] = { screen_.w, screen_.w };
+			if (big >= 0) {
+				w[!big] = screen_.w * 0.6f;
+			}
+			const float shrink = std::min(1.0f, room / ((w[0] + w[1]) * tall));
+			float y = pad ? top + std::max(0.0f, (room - (w[0] + w[1]) * tall * shrink) * 0.5f) : top;
+			for (int i = 0; i < 2; i++) {
+				out[i] = Bounds(screen_.centerX() - w[i] * shrink * 0.5f, y, w[i] * shrink, w[i] * shrink * tall);
+				y += out[i].h + gap;
+			}
+			return;
+		}
+		if (Screens() == 1) {
+			// Las teles de la época eran 4:3, sin importar los píxeles que dibuje el juego.
+			float h = screen_.h, w = h / tall;
+			if (w > screen_.w) {
+				w = screen_.w;
+				h = w * tall;
+			}
+			if (settings_.aspect == 1) {
+				w = screen_.w;
+				h = screen_.h;
+			} else if (settings_.aspect == 2) {
+				const float zoom = std::min(screen_.w / w, 1.22f);
+				w *= zoom;
+				h *= zoom;
+			}
+			out[0] = Bounds::FromCenterWH(screen_.centerX(), screen_.centerY(), w, h);
+			return;
+		}
+		// Una al lado de la otra: en horizontal se ven mucho más grandes que una encima de otra.
+		const float room = screen_.w - left - right - gap * 2.0f;
+		float w[2];
+		if (big >= 0) {
+			w[big] = std::min(screen_.h / tall, room * 0.72f);
+			w[!big] = std::min(room - w[big], w[big]);
+		} else {
+			// Con mando no hay botones que esquivar, así que crecen hasta los bordes seguros.
+			w[0] = w[1] = std::min(pad ? room * 0.5f : screen_.w * 0.345f * (settings_.aspect == 2 ? 1.2f : 1.0f), screen_.h / tall);
+		}
+		float x = screen_.x + left + (screen_.w - left - right - w[0] - w[1] - gap * 2.0f) * 0.5f;
+		for (int i = 0; i < 2; i++) {
+			out[i] = Bounds(x, screen_.centerY() - w[i] * tall * 0.5f, w[i], w[i] * tall);
+			x += w[i] + gap * 2.0f;
+		}
+	}
+
+	void Place() {
+		Automatic(spots_);
+		const ScreenSpot *spots = settings_.screens[Layout()];
+		for (int i = 0; i < Screens(); i++) {
+			if (spots[i].set) {
+				const float w = spots[i].w * screen_.w;
+				spots_[i] = Bounds::FromCenterWH(screen_.x + spots[i].x * screen_.w, screen_.y + spots[i].y * screen_.h, w, w * Tall());
+			}
+		}
+		lower_ = spots_[1];
+	}
+
+	// Pasa lo que se ve a sitios propios, para poder moverlos.
+	void Keep(const Bounds bounds[2]) {
+		for (int i = 0; i < Screens(); i++) {
+			settings_.screens[Layout()][i] = { true, (bounds[i].centerX() - screen_.x) / screen_.w, (bounds[i].centerY() - screen_.y) / screen_.h, bounds[i].w / screen_.w };
+		}
+	}
+
+	void CreateScreenViews() {
+		using namespace UI;
+		std::vector<std::pair<std::string, std::function<void()>>> items;
+		const auto resize = [this](float by) {
+			Keep(spots_);
+			ScreenSpot &spot = settings_.screens[Layout()][selected_];
+			spot.w = std::clamp(spot.w * by, 0.15f, 1.3f);
+		};
+		items.push_back({ "Más pequeña", [resize] { resize(1.0f / 1.06f); } });
+		items.push_back({ "Más grande", [resize] { resize(1.06f); } });
+		if (Screens() == 2) {
+			items.push_back({ "Cambiar de lado", [this] {
+				Keep(spots_);
+				std::swap(settings_.screens[Layout()][0], settings_.screens[Layout()][1]);
+			} });
+			items.push_back({ "Otro diseño", [this] {
+				// Iguales, la 1 en grande, la 2 en grande, solo la 1 y solo la 2.
+				preset_ = (preset_ + 1) % 5;
+				Bounds next[2];
+				Automatic(next, preset_ == 0 ? -1 : (preset_ + 1) % 2);
+				if (preset_ > 2) {
+					const int only = preset_ - 3;
+					const float w = Portrait() ? screen_.w : std::min(screen_.w, screen_.h / Tall());
+					next[only] = Bounds::FromCenterWH(screen_.centerX(), Portrait() ? screen_.y + SafeTop() + 44.0f + w * Tall() * 0.5f : screen_.centerY(), w, w * Tall());
+					next[!only].w = 0.0f;
+					selected_ = only;
+				}
+				Keep(next);
+			} });
+		}
+		items.push_back({ editPad_ ? "Ahora: con mando" : "Ahora: sin mando", [this] { SaveEdit(); editPad_ = !editPad_; preset_ = 0; RecreateViews(); } });
+		items.push_back({ "Como venía", [this] {
+			preset_ = 0;
+			for (ScreenSpot &spot : settings_.screens[Layout()]) {
+				spot = ScreenSpot();
+			}
+		} });
+		items.push_back({ "Listo", [this] { FinishEdit(); } });
+		const int columns = Portrait() ? 2 : (int)items.size();
+		bar_ = root_->Add(new LinearLayout(ORIENT_VERTICAL, new AnchorLayoutParams(g_display.dp_xres * (Portrait() ? 0.94f : 0.88f), WRAP_CONTENT, g_display.dp_xres * 0.5f, NONE, NONE, Portrait() ? 40.0f : 12.0f, Centering::Horizontal)));
+		bar_->SetSpacing(5.0f);
+		LinearLayout *row = nullptr;
+		for (size_t i = 0; i < items.size(); i++) {
+			if (i % columns == 0) {
+				row = bar_->Add(new LinearLayout(ORIENT_HORIZONTAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+				row->SetSpacing(5.0f);
+			}
+			Choice *choice = row->Add(new Choice(items[i].first, new LinearLayoutParams(1.0f)));
+			choice->SetCentered(true);
+			choice->OnClick.Add([func = items[i].second](EventParams &) { func(); });
+		}
+	}
+
+	bool ScreenTouch(const TouchInput &touch) {
+		if ((touch.flags & TouchInputFlags::DOWN) && !dragging_ && !(bar_ && bar_->GetBounds().Contains(touch.x, touch.y))) {
+			// La más pequeña va encima, así que manda ella.
+			int hit = -1;
+			for (int i = 0; i < Screens(); i++) {
+				if (spots_[i].w > 0.0f && spots_[i].Contains(touch.x, touch.y) && (hit < 0 || spots_[i].w < spots_[hit].w)) {
+					hit = i;
+				}
+			}
+			if (hit >= 0) {
+				Keep(spots_);
+				selected_ = hit;
+				dragging_ = true;
+				finger_ = touch.id;
+				grabX_ = touch.x - spots_[hit].centerX();
+				grabY_ = touch.y - spots_[hit].centerY();
+				return true;
+			}
+		}
+		if (dragging_ && touch.id == finger_) {
+			if (touch.flags & TouchInputFlags::MOVE) {
+				ScreenSpot &spot = settings_.screens[Layout()][selected_];
+				spot.x = std::clamp((touch.x - grabX_ - screen_.x) / screen_.w, 0.0f, 1.0f);
+				spot.y = std::clamp((touch.y - grabY_ - screen_.y) / screen_.h, 0.0f, 1.0f);
+			}
+			if (touch.flags & (TouchInputFlags::UP | TouchInputFlags::RELEASE_ALL | TouchInputFlags::CANCEL)) {
+				dragging_ = false;
+			}
+			return true;
+		}
+		return UIScreen::touch(touch);
+	}
+
+	static std::string Ago(uint64_t then) {
+		const int64_t minutes = std::max<int64_t>(0, (int64_t)time(nullptr) - (int64_t)then) / 60;
+		return minutes < 1 ? "hace un momento" : minutes < 60 ? "hace " + std::to_string(minutes) + " min" : minutes < 60 * 24 ? "hace " + std::to_string(minutes / 60) + " h" : "hace " + std::to_string(minutes / (60 * 24)) + " días";
+	}
+
+	// ---- Los bordes negros que dibuja el propio juego ----
+
+	void MeasureBorders() {
+		if (!settings_.crop || settings_.system->twoScreens || settings_.aspect == 1 || width_ < 100 || height_ < 100) {
+			return;
+		}
+		const auto black = [this](int x, int y) { const uint32_t c = pixels_[(size_t)y * width_ + x]; return (c & 0xF8F8F8) == 0; };
+		const int maxX = width_ * 16 / 100, maxY = height_ * 16 / 100;
+		int top = 0, bottom = 0, left = 0, right = 0;
+		const auto row = [&](int y) { for (int x = 0; x < width_; x++) if (!black(x, y)) return false; return true; };
+		const auto column = [&](int x) { for (int y = 0; y < height_; y++) if (!black(x, y)) return false; return true; };
+		while (top < maxY && row(top)) top++;
+		while (bottom < maxY && row(height_ - 1 - bottom)) bottom++;
+		while (left < maxX && column(left)) left++;
+		while (right < maxX && column(width_ - 1 - right)) right++;
+		if (top == maxY && bottom == maxY && left == maxX && right == maxX) {
+			return;  // Una escena a oscuras no dice nada.
+		}
+		const float y = std::min(top, bottom) / (float)height_, x = std::min(left, right) / (float)width_;
+		// Lo menos que ha habido en los últimos segundos. Si aparece algo en el borde, se enseña enseguida.
+		const double now = time_now_d();
+		if (now - windowStart_ > 6.0) {
+			oldX_ = newX_;
+			oldY_ = newY_;
+			newX_ = newY_ = 1.0f;
+			windowStart_ = now;
+		}
+		newX_ = std::min(newX_, x);
+		newY_ = std::min(newY_, y);
+		const auto follow = [](float &value, float target) { value = target < value ? target : std::min(target, value + 0.002f); };
+		follow(cropX_, std::min(newX_, oldX_));
+		follow(cropY_, std::min(newY_, oldY_));
 	}
 
 	void CreateEditViews() {
 		using namespace UI;
-		LinearLayout *bar = root_->Add(new LinearLayout(ORIENT_VERTICAL, new AnchorLayoutParams(330.0f, WRAP_CONTENT, g_display.dp_xres * 0.5f, g_display.dp_yres * 0.5f, NONE, NONE, Centering::Both)));
-		bar->SetSpacing(6.0f);
-		bar->Add(new TextView("Arrastra cada botón. Toca uno para cambiar su tamaño.", ALIGN_CENTER | FLAG_WRAP_TEXT, true, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
-		LinearLayout *sizes = bar->Add(new LinearLayout(ORIENT_HORIZONTAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+		bar_ = nullptr;
+		if (editScreens_) {
+			CreateScreenViews();
+			return;
+		}
+		bar_ = root_->Add(new LinearLayout(ORIENT_VERTICAL, new AnchorLayoutParams(340.0f, WRAP_CONTENT, g_display.dp_xres * 0.5f, g_display.dp_yres * 0.5f, NONE, NONE, Centering::Both)));
+		bar_->SetSpacing(6.0f);
+		bar_->Add(new TextView("Arrastra cada botón a donde quieras. Toca uno para cambiarle el tamaño y la forma.", ALIGN_CENTER | FLAG_WRAP_TEXT, true, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+		LinearLayout *sizes = bar_->Add(new LinearLayout(ORIENT_HORIZONTAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
 		sizes->SetSpacing(6.0f);
 		const auto resize = [this](float by) {
 			if (selected_ >= 0) {
-				settings_.touchScale[selected_] = std::clamp(settings_.touchScale[selected_] + by, 0.5f, 2.0f);
+				Free(selected_);
+				Buttons().scale[selected_] = std::clamp(Buttons().scale[selected_] + by, 0.5f, 2.0f);
 			}
 		};
 		sizes->Add(new Choice("Más pequeño", new LinearLayoutParams(1.0f)))->OnClick.Add([resize](EventParams &) { resize(-0.1f); });
 		sizes->Add(new Choice("Más grande", new LinearLayoutParams(1.0f)))->OnClick.Add([resize](EventParams &) { resize(0.1f); });
-		bar->Add(new Choice("Volver al diseño original"))->OnClick.Add([this](EventParams &) {
+		LinearLayout *shapes = bar_->Add(new LinearLayout(ORIENT_HORIZONTAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+		shapes->SetSpacing(6.0f);
+		for (int shape = SHAPE_ROUND; shape < SHAPE_COUNT; shape++) {
+			const auto chosen = [this] {
+				if (selected_ < 0 || !Shaped(selected_)) {
+					return -1;
+				}
+				const int now = Buttons().shape[selected_];
+				return now != SHAPE_ORIGINAL ? now : IsFace(selected_) ? (int)SHAPE_ROUND : (int)SHAPE_PILL;
+			};
+			shapes->Add(new ShapeChoice(shape, chosen, new LinearLayoutParams(1.0f)))->OnClick.Add([this, shape](EventParams &) {
+				if (selected_ >= 0 && Shaped(selected_)) {
+					Free(selected_);
+					Buttons().shape[selected_] = shape;
+				}
+			});
+		}
+		bar_->Add(new Choice("Volver al diseño original"))->OnClick.Add([this](EventParams &) {
 			for (int i = 0; i < TOUCH_BUTTONS; i++) {
-				settings_.touchPos[i][0] = TouchPlaces(settings_.system)[i].x;
-				settings_.touchPos[i][1] = TouchPlaces(settings_.system)[i].y;
-				settings_.touchScale[i] = 1.0f;
+				Buttons().pos[i][0] = TouchPlaces(settings_.system, Portrait())[i].x;
+				Buttons().pos[i][1] = TouchPlaces(settings_.system, Portrait())[i].y;
+				Buttons().scale[i] = 1.0f;
+				Buttons().shape[i] = SHAPE_ORIGINAL;
 			}
 		});
-		bar->Add(new Choice("Listo"))->OnClick.Add([this](EventParams &) { FinishEdit(); });
+		bar_->Add(new Choice("Listo"))->OnClick.Add([this](EventParams &) { FinishEdit(); });
+	}
+
+	// Mientras se arrastra un botón, el cuadro del centro se quita de en medio.
+	void HideBar(bool hide) {
+		if (bar_ && !editScreens_) {
+			bar_->SetVisibility(hide ? UI::V_INVISIBLE : UI::V_VISIBLE);
+		}
 	}
 
 	bool EditTouch(const TouchInput &touch) {
+		if (editScreens_) {
+			return ScreenTouch(touch);
+		}
 		if (touch.flags & (TouchInputFlags::RELEASE_ALL | TouchInputFlags::CANCEL)) {
 			dragging_ = false;
+			HideBar(false);
 			return UIScreen::touch(touch);
 		}
 		if (touch.flags & TouchInputFlags::DOWN) {
@@ -1012,11 +1633,14 @@ private:
 		}
 		if (dragging_ && touch.id == finger_) {
 			if (touch.flags & TouchInputFlags::MOVE) {
-				settings_.touchPos[selected_][0] = std::clamp((touch.x - grabX_ - screen_.x) / screen_.w, 0.02f, 0.98f);
-				settings_.touchPos[selected_][1] = std::clamp((touch.y - grabY_ - screen_.y) / screen_.h, 0.02f, 0.98f);
+				Free(selected_);
+				HideBar(true);
+				Buttons().pos[selected_][0] = std::clamp((touch.x - grabX_ - screen_.x) / screen_.w, 0.02f, 0.98f);
+				Buttons().pos[selected_][1] = std::clamp((touch.y - grabY_ - screen_.y) / screen_.h, 0.02f, 0.98f);
 			}
 			if (touch.flags & TouchInputFlags::UP) {
 				dragging_ = false;
+				HideBar(false);
 			}
 			return true;
 		}
@@ -1056,18 +1680,19 @@ private:
 					if (dy > 0.38f * length) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_DOWN);
 				}
 				break;
-			case TB_FACE:
-				if (settings_.system->faces == Faces::TWO) {
-					if (dx < 0.12f) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_B);
-					if (dx > -0.12f) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_A);
-				} else if (length > 0.15f) {
-					// Entre dos botones se pulsan los dos.
-					if (dx < -0.45f * length) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_Y);
-					if (dx > 0.45f * length) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_A);
-					if (dy < -0.45f * length) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_X);
-					if (dy > 0.45f * length) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_B);
+			case TB_X:
+			case TB_A:
+			case TB_B:
+			case TB_Y: {
+				// Entre dos botones se pulsan los dos.
+				static const int ids[] = { RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_B, RETRO_DEVICE_ID_JOYPAD_Y };
+				for (int i = TB_X; i <= TB_Y; i++) {
+					if (Has(i) && (i == finger.button || Reach(i, finger.x, finger.y) < 1.5f)) {
+						buttons |= Bit(ids[i - TB_X]);
+					}
 				}
 				break;
+			}
 			case TB_LEFT:
 			case TB_RIGHT: {
 				const float scale = length > 1.0f ? 1.0f / length : 1.0f;
@@ -1122,38 +1747,26 @@ private:
 				desc.initData.push_back(data);
 				texture_ = dc.GetDrawContext()->CreateTexture(desc);
 			}
+			MeasureBorders();
 		}
 		if (!texture_) {
 			return;
 		}
-		if (settings_.system->twoScreens) {
-			// Una al lado de la otra: en horizontal se ven mucho más grandes que una encima de otra.
-			const float w = std::min(screen.w * 0.345f * (settings_.aspect == 2 ? 1.2f : 1.0f), screen.h * 4.0f / 3.0f), h = w * 0.75f;
-			const float y = screen.centerY() - h * 0.5f, gap = 3.0f;
-			lower_ = Bounds(screen.centerX() + gap, y, w, h);
-			DrawPart(dc, Bounds(screen.centerX() - gap - w, y, w, h), 0.0f, 0.5f);
-			DrawPart(dc, lower_, 0.5f, 1.0f);
+		Place();
+		if (!settings_.system->twoScreens) {
+			DrawPart(dc, spots_[0], cropX_, cropY_, 1.0f - cropX_, 1.0f - cropY_);
 			return;
 		}
-		// Las teles de la época eran 4:3, sin importar los píxeles que dibuje el juego.
-		const float aspect = settings_.system->aspect;
-		float w = screen.h * aspect, h = screen.h;
-		if (w > screen.w) {
-			w = screen.w;
-			h = w / aspect;
+		// La más pequeña, encima.
+		const int first = spots_[0].w >= spots_[1].w ? 0 : 1;
+		for (const int i : { first, !first ? 1 : 0 }) {
+			if (spots_[i].w > 0.0f) {
+				DrawPart(dc, spots_[i], 0.0f, i * 0.5f, 1.0f, i * 0.5f + 0.5f);
+			}
 		}
-		if (settings_.aspect == 1) {
-			w = screen.w;
-			h = screen.h;
-		} else if (settings_.aspect == 2) {
-			const float zoom = std::min(screen.w / w, 1.22f);
-			w *= zoom;
-			h *= zoom;
-		}
-		DrawPart(dc, Bounds::FromCenterWH(screen.centerX(), screen.centerY(), w, h), 0.0f, 1.0f);
 	}
 
-	void DrawPart(UIContext &dc, const Bounds &area, float v1, float v2) {
+	void DrawPart(UIContext &dc, const Bounds &area, float u1, float v1, float u2, float v2) {
 		dc.GetDrawContext()->BindTexture(0, texture_);
 		if (!settings_.smooth) {
 			if (!nearest_) {
@@ -1164,7 +1777,7 @@ private:
 			}
 			dc.GetDrawContext()->BindSamplerStates(0, 1, &nearest_);
 		}
-		dc.Draw()->DrawTexRect(area, 0.0f, v1, 1.0f, v2, 0xFFFFFFFF);
+		dc.Draw()->DrawTexRect(area, u1, v1, u2, v2, 0xFFFFFFFF);
 		dc.Flush();
 		dc.RebindTexture();
 		if (settings_.scanlines) {
@@ -1187,83 +1800,71 @@ private:
 
 	void DrawTouch(UIContext &dc) {
 		const float opacity = editing_ ? 1.0f : settings_.touchOpacity;  // Editando se tienen que ver bien.
-		const auto shade = [opacity](bool on) { return colorAlpha(0xFFFFFF, std::min(1.0f, opacity * (on ? 1.0f : 0.55f))); };
-		const auto on = [this](int id) { return (shown_ & Bit(id)) != 0; };
-		dc.Begin();
-		struct Label { int button; int id; const char *text; };
+		const uint32_t color = colorAlpha(0xFFFFFF, opacity), bright = colorAlpha(0xFFFFFF, std::min(1.0f, opacity * 1.25f));
+		const auto on = [this](int id) { return !editing_ && (shown_ & Bit(id)) != 0; };
+		struct Label { int button; int id; const char *text; const char *image; };
 		static const Label labels[] = {
 			{ TB_L1, RETRO_DEVICE_ID_JOYPAD_L, "L1" }, { TB_L2, RETRO_DEVICE_ID_JOYPAD_L2, "L2" }, { TB_R1, RETRO_DEVICE_ID_JOYPAD_R, "R1" }, { TB_R2, RETRO_DEVICE_ID_JOYPAD_R2, "R2" },
 			{ TB_SELECT, RETRO_DEVICE_ID_JOYPAD_SELECT, "SELECT" }, { TB_START, RETRO_DEVICE_ID_JOYPAD_START, "START" },
+			{ TB_X, RETRO_DEVICE_ID_JOYPAD_X, "X", "I_TRIANGLE" }, { TB_A, RETRO_DEVICE_ID_JOYPAD_A, "A", "I_CIRCLE" }, { TB_B, RETRO_DEVICE_ID_JOYPAD_B, "B", "I_CROSS" }, { TB_Y, RETRO_DEVICE_ID_JOYPAD_Y, "Y", "I_SQUARE" },
 		};
-		for (const Label &label : labels) {
-			if (!Has(label.button)) {
-				continue;
-			}
-			const Bounds b = BoundsOf(label.button);
-			dc.FillRoundRect(UI::Drawable(colorAlpha(on(label.id) ? 0xFFFFFF : 0x808080, opacity * 0.6f)), b, b.h * 0.4f);
-		}
+		dc.Flush();
+		dc.Begin();
 		if (editing_ && selected_ >= 0) {
-			const Bounds chosen = BoundsOf(selected_).Expand(4.0f);
-			dc.FillRoundRect(UI::Drawable(colorAlpha(0x6BD98F, 0.35f)), chosen, 8.0f);
+			const Bounds b = BoundsOf(selected_);
+			DrawArt(dc, ART_GLOW, true, Bounds::FromCenterWH(b.centerX(), b.centerY(), b.w * 1.15f, b.h * 1.15f), colorAlpha(0x6BD98F, 0.9f));
 		}
-		const Bounds menu = BoundsOf(TB_MENU);
 		if (!editing_) {
-			dc.FillRoundRect(UI::Drawable(colorAlpha(0x000000, 0.35f)), menu, menu.h * 0.4f);
-			Picture(dc, "I_HAMBURGER", menu.centerX(), menu.centerY(), menu.h * 0.55f, shade(true));
+			const Bounds menu = BoundsOf(TB_MENU);
+			DrawArt(dc, ART_ROUND, false, menu, color);
+			Picture(dc, "I_HAMBURGER", menu.centerX(), menu.centerY(), menu.h * 0.5f, bright);
 		}
-
-		const Bounds dpad = BoundsOf(TB_DPAD);
-		static const struct { int id; float dx, dy, angle; } arrows[] = {
-			{ RETRO_DEVICE_ID_JOYPAD_RIGHT, 1, 0, 0.0f }, { RETRO_DEVICE_ID_JOYPAD_DOWN, 0, 1, 0.5f }, { RETRO_DEVICE_ID_JOYPAD_LEFT, -1, 0, 1.0f }, { RETRO_DEVICE_ID_JOYPAD_UP, 0, -1, 1.5f },
-		};
-		const float pi = 3.14159265f;
-		for (const auto &arrow : arrows) {
-			const float x = dpad.centerX() + arrow.dx * dpad.w * 0.30f, y = dpad.centerY() + arrow.dy * dpad.h * 0.30f;
-			Picture(dc, "I_DIR", x, y, dpad.w * 0.40f, shade(on(arrow.id)), arrow.angle * pi + pi);
-			Picture(dc, "I_ARROW", x, y, dpad.w * 0.13f, shade(true), arrow.angle * pi + pi);
-		}
-		const Bounds face = BoundsOf(TB_FACE);
-		static const struct { int id; float dx, dy; const char *image; } faces[] = {
-			{ RETRO_DEVICE_ID_JOYPAD_X, 0, -1, "I_TRIANGLE" }, { RETRO_DEVICE_ID_JOYPAD_A, 1, 0, "I_CIRCLE" }, { RETRO_DEVICE_ID_JOYPAD_B, 0, 1, "I_CROSS" }, { RETRO_DEVICE_ID_JOYPAD_Y, -1, 0, "I_SQUARE" },
-		};
-		static const struct { int id; float dx, dy; const char *text; } letters[] = {
-			{ RETRO_DEVICE_ID_JOYPAD_X, 0, -1, "X" }, { RETRO_DEVICE_ID_JOYPAD_A, 1, 0, "A" }, { RETRO_DEVICE_ID_JOYPAD_B, 0, 1, "B" }, { RETRO_DEVICE_ID_JOYPAD_Y, -1, 0, "Y" },
-		}, two[] = { { RETRO_DEVICE_ID_JOYPAD_B, -0.8f, 0.45f, "B" }, { RETRO_DEVICE_ID_JOYPAD_A, 0.8f, -0.45f, "A" } };
-		std::vector<std::pair<Bounds, const char *>> texts;
-		const auto letter = [&](const auto &button, float size) {
-			const float x = face.centerX() + button.dx * face.w * 0.32f, y = face.centerY() + button.dy * face.h * 0.32f;
-			Picture(dc, "I_ROUND", x, y, face.w * size, shade(on(button.id)));
-			texts.emplace_back(Bounds::FromCenterWH(x, y, face.w * 0.3f, face.w * 0.3f), button.text);
-		};
-		if (settings_.system->faces == Faces::FOUR) {
-			for (const auto &button : letters) letter(button, 0.33f);
-		} else if (settings_.system->faces == Faces::TWO) {
-			for (const auto &button : two) letter(button, 0.42f);
-		} else for (const auto &button : faces) {
-			const float x = face.centerX() + button.dx * face.w * 0.32f, y = face.centerY() + button.dy * face.h * 0.32f;
-			Picture(dc, "I_ROUND", x, y, face.w * 0.33f, shade(on(button.id)));
-			Picture(dc, button.image, x, y, face.w * 0.16f, shade(true));
+		if (Has(TB_DPAD)) {
+			const Bounds dpad = BoundsOf(TB_DPAD);
+			DrawArt(dc, ART_DPAD, false, dpad, color);
+			static const struct { int id; float dx, dy, angle; } arrows[] = {
+				{ RETRO_DEVICE_ID_JOYPAD_RIGHT, 1, 0, 0.0f }, { RETRO_DEVICE_ID_JOYPAD_DOWN, 0, 1, 0.5f }, { RETRO_DEVICE_ID_JOYPAD_LEFT, -1, 0, 1.0f }, { RETRO_DEVICE_ID_JOYPAD_UP, 0, -1, 1.5f },
+			};
+			const float pi = 3.14159265f;
+			for (const auto &arrow : arrows) {
+				const float x = dpad.centerX() + arrow.dx * dpad.w * 0.345f, y = dpad.centerY() + arrow.dy * dpad.h * 0.345f;
+				if (on(arrow.id)) {
+					DrawArt(dc, ART_GLOW, true, Bounds::FromCenterWH(x, y, dpad.w * 0.3f, dpad.w * 0.3f), color);
+				}
+				Picture(dc, "I_ARROW", x, y, dpad.w * 0.10f, bright, arrow.angle * pi + pi);
+			}
 		}
 		for (int i = 0; i < 2; i++) {
 			if (!Has(i ? TB_RIGHT : TB_LEFT)) {
 				continue;
 			}
 			const Bounds stick = BoundsOf(i ? TB_RIGHT : TB_LEFT);
-			Picture(dc, "I_STICK_BG", stick.centerX(), stick.centerY(), stick.w, shade(false));
-			Picture(dc, "I_STICK", stick.centerX() + shownSticks_[i][0] * stick.w * 0.3f, stick.centerY() + shownSticks_[i][1] * stick.h * 0.3f, stick.w * 0.55f, shade(true));
+			const float x = editing_ ? 0.0f : shownSticks_[i][0], y = editing_ ? 0.0f : shownSticks_[i][1];
+			DrawArt(dc, ART_RING, false, stick, color);
+			DrawArt(dc, ART_ROUND, x != 0.0f || y != 0.0f, Bounds::FromCenterWH(stick.centerX() + x * stick.w * 0.3f, stick.centerY() + y * stick.h * 0.3f, stick.w * 0.56f, stick.w * 0.56f), color);
 		}
-		dc.Flush();
+		const bool symbols = settings_.system->faces == Faces::SHAPES;
 		for (const Label &label : labels) {
 			if (!Has(label.button)) {
 				continue;
 			}
 			const Bounds b = BoundsOf(label.button);
+			const int shape = Buttons().shape[label.button];
+			DrawArt(dc, shape != SHAPE_ORIGINAL ? shape : IsFace(label.button) ? (int)ART_ROUND : (int)ART_PILL, on(label.id), b, color);
+			if (label.image && symbols) {
+				const float side = std::sqrt(b.w * b.h);
+				Picture(dc, label.image, b.centerX(), b.centerY() - (label.button == TB_X ? side * 0.04f : 0.0f), side * 0.46f, on(label.id) ? colorAlpha(0x202020, 1.0f) : bright);
+			}
+		}
+		dc.Flush();
+		for (const Label &label : labels) {
+			if (!Has(label.button) || (label.image && symbols)) {
+				continue;
+			}
+			const Bounds b = BoundsOf(label.button);
 			// Solo la PlayStation tiene dos a cada lado.
 			const std::string text = Has(TB_L2) || strlen(label.text) > 2 ? label.text : std::string(label.text, 1);
-			dc.DrawTextRectSqueeze(dc.GetTheme().uiFontSmall, text, b, shade(true), ALIGN_CENTER);
-		}
-		for (const auto &[place, text] : texts) {
-			dc.DrawTextRect(dc.GetTheme().uiFont, text, place, shade(true), ALIGN_CENTER);
+			dc.DrawTextRectSqueeze(IsFace(label.button) ? dc.GetTheme().uiFont : dc.GetTheme().uiFontSmall, text, b.Expand(-b.w * 0.08f, 0.0f), on(label.id) ? colorAlpha(0x202020, 1.0f) : bright, ALIGN_CENTER);
 		}
 		dc.Flush();
 	}
@@ -1272,6 +1873,9 @@ private:
 	Core core_;
 	Bounds screen_{ 0.0f, 0.0f, 1.0f, 1.0f };
 	Bounds lower_{ 0.0f, 0.0f, 0.0f, 0.0f };
+	Bounds spots_[2];  // Las pantallas del juego, donde se ven ahora.
+	float cropX_ = 0.0f, cropY_ = 0.0f, newX_ = 1.0f, newY_ = 1.0f, oldX_ = 0.0f, oldY_ = 0.0f;
+	double windowStart_ = 0.0;
 	Draw::Texture *texture_ = nullptr;
 	Draw::SamplerState *nearest_ = nullptr;
 	std::vector<uint32_t> pixels_;
@@ -1279,8 +1883,13 @@ private:
 
 	bool menu_ = false;
 	bool failed_ = false;
+	bool points_ = false;       // Eligiendo un punto que cargar.
 	bool editing_ = false;
-	int selected_ = -1;     // El botón que se está moviendo.
+	bool editScreens_ = false;  // Las pantallas, y no los botones.
+	bool editPad_ = false;      // El diseño para cuando se juega con mando.
+	int preset_ = 0;
+	UI::LinearLayout *bar_ = nullptr;
+	int selected_ = -1;     // El botón o la pantalla que se está moviendo.
 	bool dragging_ = false;
 	float grabX_ = 0.0f, grabY_ = 0.0f;
 	int finger_ = 0;

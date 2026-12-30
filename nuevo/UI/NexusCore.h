@@ -18,33 +18,54 @@ struct System;  // Una consola.
 const System *FindSystem(std::string_view name);
 const char *SystemFolder(const System *system);
 
-constexpr int TOUCH_BUTTONS = 10;
+constexpr int TOUCH_BUTTONS = 14;
 // Los sitios de serie. En el orden de TouchButton, en NexusCore.cpp.
 struct TouchPlace { const char *name; float x, y; };
-const TouchPlace *TouchPlaces(const System *system);
+const TouchPlace *TouchPlaces(const System *system, bool portrait);
+
+// Dónde está una pantalla: su centro y su ancho, en partes de la del iPhone. Con ancho 0 no se ve.
+struct ScreenSpot { bool set = false; float x = 0.5f, y = 0.5f, w = 0.5f; };
+// Los cuatro diseños: horizontal y vertical, y cada uno con los botones de la pantalla o con mando.
+enum { LAYOUT_H, LAYOUT_H_PAD, LAYOUT_V, LAYOUT_V_PAD, LAYOUTS };
+extern const char *const g_layoutNames[LAYOUTS];  // Como se llaman en el menú.
+
+constexpr int POINTS = 3;  // Los puntos que se guardan. El 0 es el último.
 
 struct CoreSettings {
 	const System *system = nullptr;
 	Path game;
 	std::vector<Path> discs;  // Todos los discos del juego, si tiene más de uno.
 	Path memoryCard;
-	Path saveState;
+	Path points[POINTS];
+	std::string pointKey;  // Para recordar los puntos que fallan.
+	std::vector<Path> patches;
+	std::vector<std::string> cheats;
 	Path biosDir;
 	bool hires = false;      // Doble resolución en los juegos 3D.
 	bool smooth = true;      // Suavizado al ampliar.
 	bool scanlines = false;  // El filtro CRT.
 	int aspect = 0;          // 0 original, 1 estirada, 2 completa.
 	bool showFps = false;
-	bool resume = true;      // Guardar al salir y seguir ahí al volver.
-	bool fresh = false;      // Esta vez, desde el principio.
+	bool resume = true;      // Guardar un punto al salir.
+	int point = 0;           // Desde cuál seguir. -1: desde el principio.
+	bool crop = true;        // Quitar los bordes negros del propio juego.
+	bool rotate = true;      // Se puede poner en vertical.
 	float volume = 1.0f;
 	float touchSize = 1.0f;
 	float touchOpacity = 0.75f;
-	// Centro de cada botón, de 0 a 1. En el orden de TouchPlaces.
-	float touchPos[TOUCH_BUTTONS][2]{};
-	float touchScale[TOUCH_BUTTONS]{ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
+	// Centro de cada botón, de 0 a 1, en el orden de TouchPlaces. En horizontal y en vertical.
+	struct Buttons {
+		float pos[TOUCH_BUTTONS][2]{};
+		float scale[TOUCH_BUTTONS]{ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
+		int shape[TOUCH_BUTTONS]{};  // De TouchShape.
+	} buttons[2];
+	ScreenSpot screens[LAYOUTS][2];
 };
 
 Screen *CreateCoreScreen(const CoreSettings &settings);
+// Los ajustes de ahora para el juego que ya está abierto. En NexusBridge.cpp.
+CoreSettings RefreshCoreSettings(const CoreSettings &old);
+// La foto de un punto va a su lado.
+Path PointPhoto(const Path &point);
 
 }  // namespace Nexus

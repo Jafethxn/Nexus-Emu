@@ -8,6 +8,7 @@
 
 #include "Common/Data/Color/RGBAUtil.h"
 #include "Common/Render/DrawBuffer.h"
+#include "Common/TimeUtil.h"
 #include "Common/UI/Context.h"
 #include "Common/UI/View.h"
 
@@ -121,7 +122,7 @@ void Rumble(float strength) {
 	}
 }
 
-// Una versión en pequeño del mando, arriba y en el centro. Lo pulsado se enciende y se dice con su nombre.
+// Una versión en pequeño del mando, arriba y en el centro. Lo pulsado se enciende.
 void DrawPad(UIContext &dc, const Bounds &screen) {
 	if (!g_show || !g_inUse) {
 		return;
@@ -138,6 +139,13 @@ void DrawPad(UIContext &dc, const Bounds &screen) {
 	const bool playStation = kind != "xbox" && kind != "sw";
 	const char *const *names = kind == "xbox" ? xbox : kind == "sw" ? nintendo : ps;
 
+	static double since = 0.0, last = 0.0;
+	const double now = time_now_d();
+	if (now - last > 1.0) {
+		since = now;
+	}
+	last = now;
+	const bool hint = now - since < 5.0;
 	const float h = 34.0f, y = screen.y + 6.0f + h * 0.5f;
 	const float width = 318.0f, left = screen.centerX() - width * 0.5f;
 	const auto on = [&](int index) { return (pad.buttons & (1u << index)) != 0; };
@@ -155,7 +163,7 @@ void DrawPad(UIContext &dc, const Bounds &screen) {
 
 	dc.Flush();
 	dc.Begin();
-	dc.FillRoundRect(UI::Drawable(0xB8000000), Bounds(left, y - h * 0.5f, width, h + 20.0f), 10.0f);
+	dc.FillRoundRect(UI::Drawable(0xB8000000), Bounds(left, y - h * 0.5f, width, hint ? h + 20.0f : h), 10.0f);
 	const auto key = [&](int index, float x, float w) {
 		const Bounds b(left + x, y - 9.0f, w, 18.0f);
 		dc.FillRoundRect(UI::Drawable(back(on(index))), b, 6.0f);
@@ -197,20 +205,11 @@ void DrawPad(UIContext &dc, const Bounds &screen) {
 		dc.DrawTextRectSqueeze(small, text.text, text.bounds.Inset(3.0f, 0.0f), text.color, ALIGN_CENTER);
 	}
 
-	std::string pressed;
-	const auto add = [&](const char *name) { pressed += (pressed.empty() ? "" : " + ") + std::string(name); };
-	for (int i = 0; i < BUTTONS; i++) {
-		if (on(i)) {
-			add(names[i]);
-		}
+	// Cómo abrir la pausa, solo al empezar.
+	if (hint) {
+		const char *line = kind == "xbox" ? "Vista + Menú: pausa" : kind == "sw" ? "Menos + Más: pausa" : "Select + Start: pausa";
+		dc.DrawTextShadow(small, line, screen.centerX(), y + h * 0.5f, 0xCCFFFFFF, ALIGN_HCENTER | ALIGN_TOP);
 	}
-	for (int i = 0; i < 2; i++) {
-		if (std::fabs(pad.axes[i * 2]) > 0.3f || std::fabs(pad.axes[i * 2 + 1]) > 0.3f) {
-			add(i ? "Palanca derecha" : "Palanca izquierda");
-		}
-	}
-	const std::string line = pressed.empty() ? kind == "xbox" ? "Vista + Menú: pausa" : kind == "sw" ? "Menos + Más: pausa" : "Select + Start: pausa" : "Pulsas: " + pressed;
-	dc.DrawTextShadow(small, line, screen.centerX(), y + h * 0.5f, pressed.empty() ? 0x99FFFFFF : 0xFFFFFFFF, ALIGN_HCENTER | ALIGN_TOP);
 	dc.Flush();
 }
 

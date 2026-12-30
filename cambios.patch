@@ -79,6 +79,41 @@ index bc521b1..69c671c 100644
  		// Disabled when using certain hacks, because they make for poor reports.
  		if (CheatsOrPluginsInEffect())
  			return false;
+diff --git a/Core/Util/PathUtil.cpp b/Core/Util/PathUtil.cpp
+index a5cdf47..b52a1fb 100644
+--- a/Core/Util/PathUtil.cpp
++++ b/Core/Util/PathUtil.cpp
+@@ -103,6 +103,8 @@ Path GetPSPFolderOf(const Path &memStickDirectory) {
+ 	return memStickDirectory / "PSP";
+ }
+ 
++Path g_texturesDirectory;  // Nexus Emu: si no está vacía, esta en vez de la de la tarjeta.
++
+ Path GetSysDirectory(PSPDirectories directoryType) {
+ 	const Path &memStickDirectory = g_Config.memStickDirectory;
+ 	const Path pspDirectory = GetPSPFolderOf(memStickDirectory);
+@@ -131,6 +133,9 @@ Path GetSysDirectory(PSPDirectories directoryType) {
+ 	case DIRECTORY_CACHE:
+ 		return pspDirectory / "SYSTEM/CACHE";
+ 	case DIRECTORY_TEXTURES:
++		if (!g_texturesDirectory.empty()) {
++			return g_texturesDirectory;
++		}
+ 		return pspDirectory / "TEXTURES";
+ 	case DIRECTORY_PLUGINS:
+ 		return pspDirectory / "PLUGINS";
+diff --git a/Core/Util/PathUtil.h b/Core/Util/PathUtil.h
+index 19f21ce..fb22c3c 100644
+--- a/Core/Util/PathUtil.h
++++ b/Core/Util/PathUtil.h
+@@ -51,6 +51,7 @@ Path FindConfigFile(const Path &searchPath, std::string_view baseFilename, bool
+ // The PSP folder of a memory stick. A folder named PSP is used as it is (the legacy layout, where its
+ // parent acts as the root), anything else gets a PSP folder inside.
+ Path GetPSPFolderOf(const Path &memStickDirectory);
++extern Path g_texturesDirectory;
+ Path GetSysDirectory(PSPDirectories directoryType);
+ bool CreateSysDirectories();
+ Path GetGameConfigFilePath(const Path &searchPath, std::string_view gameId, bool *exists);
 diff --git a/UI/AudioCommon.cpp b/UI/AudioCommon.cpp
 index 7b07a7c..d626d76 100644
 --- a/UI/AudioCommon.cpp
@@ -131,10 +166,10 @@ index 7b07a7c..d626d76 100644
  		} else {
  			g_resampler.PushSamples(audio, numSamples, volume);
 diff --git a/UI/CMakeLists.txt b/UI/CMakeLists.txt
-index 2d86374..9a37a2d 100644
+index 2d86374..76b2e66 100644
 --- a/UI/CMakeLists.txt
 +++ b/UI/CMakeLists.txt
-@@ -55,6 +55,14 @@ list(APPEND UISource
+@@ -55,6 +55,18 @@ list(APPEND UISource
  	GameInfoCache.cpp
  	IAPScreen.cpp
  	IAPScreen.h
@@ -144,24 +179,113 @@ index 2d86374..9a37a2d 100644
 +	NexusCore.cpp
 +	NexusPad.h
 +	NexusPad.cpp
++	NexusPatch.h
++	NexusPatch.cpp
++	NexusGlass.h
++	NexusGlass.cpp
 +	NexusReport.h
 +	NexusReport.cpp
  	MainScreen.h
  	MainScreen.cpp
  	GameBrowser.h
 diff --git a/UI/EmuScreen.cpp b/UI/EmuScreen.cpp
-index 1f5a4a6..d756e38 100644
+index 1f5a4a6..07f61ba 100644
 --- a/UI/EmuScreen.cpp
 +++ b/UI/EmuScreen.cpp
-@@ -82,6 +82,7 @@ using namespace std::placeholders;
+@@ -82,6 +82,8 @@ using namespace std::placeholders;
  
  #include "UI/BackgroundAudio.h"
  #include "UI/GamepadEmu.h"
++#include "UI/NexusBridge.h"
 +#include "UI/NexusPad.h"
  #include "UI/PauseScreen.h"
  #include "UI/LoadStateConfirmScreen.h"
  #include "UI/MainScreen.h"
-@@ -2298,6 +2299,7 @@ void EmuScreen::renderUI() {
+@@ -1418,18 +1420,21 @@ void EmuScreen::CreateViews() {
+ 	});
+ 	resumeButton_->SetVisibility(V_GONE);
+ 
+-	resetButton_ = buttons->Add(new Button(di->T("Reset")));
++	resetButton_ = buttons->Add(new Button("Empezar desde el principio"));
+ 	resetButton_->OnClick.Add([](UI::EventParams &) {
+-		if (coreState == CoreState::CORE_RUNTIME_ERROR) {
+-			System_PostUIMessage(UIMessage::REQUEST_GAME_RESET);
+-		}
++		Nexus::PSPRestartFresh();
+ 	});
+ 	resetButton_->SetVisibility(V_GONE);
+ 
+-	backButton_ = buttons->Add(new Button(di->T("Back")));
+-	backButton_->OnClick.Add([this](UI::EventParams &) {
+-		this->pauseTrigger_ = true;
++	backButton_ = buttons->Add(new Button("Salir al menú"));
++	backButton_->OnClick.Add([](UI::EventParams &) {
++		System_PostUIMessage(UIMessage::REQUEST_GAME_STOP);
++	});
++	crashDetailsButton_ = buttons->Add(new Button("Ver detalles"));
++	crashDetailsButton_->OnClick.Add([this](UI::EventParams &) {
++		crashDetails_ = !crashDetails_;
+ 	});
++	crashDetailsButton_->SetVisibility(V_GONE);
+ 	backButton_->SetVisibility(V_GONE);
+ 
+ 	auto rp = GetI18NCategory(I18NCat::REPORTING);
+@@ -1668,15 +1673,20 @@ void EmuScreen::update() {
+ 	const bool showSaveStateSpinner = saveStateBusySince_ >= 0.0 && time_now_d() - saveStateBusySince_ > 0.25 && loadingSpinner_->GetVisibility() != V_VISIBLE;
+ 	saveStateSpinner_->SetVisibility(showSaveStateSpinner ? V_VISIBLE : V_GONE);
+ 
+-	resumeButton_->SetVisibility(coreState == CoreState::CORE_RUNTIME_ERROR && Memory::MemFault_MayBeResumable() ? V_VISIBLE : V_GONE);
++	resumeButton_->SetVisibility(V_GONE);  // Seguir así suele acabar en otro bloqueo.
++
+ 	playHereView_->SetVisibility(gameOnOutput_ ? V_VISIBLE : V_GONE);
+-	resetButton_->SetVisibility(coreState == CoreState::CORE_RUNTIME_ERROR ? V_VISIBLE : V_GONE);
+-	backButton_->SetVisibility(coreState == CoreState::CORE_RUNTIME_ERROR ? V_VISIBLE : V_GONE);
+ 
+ 	// The same condition as drawing the crash screen.
+ 	const bool crashed = (coreState == CoreState::CORE_RUNTIME_ERROR || coreState == CoreState::CORE_STEPPING_CPU) && Core_GetExceptionInfo().type != MIPSExceptionType::NONE;
++	for (UI::View *button : { resetButton_, backButton_, crashDetailsButton_ }) {
++		button->SetVisibility(crashed ? V_VISIBLE : V_GONE);
++	}
+ 	if (crashed && !crashSeen_) {
+ 		crashSeen_ = true;
++		crashDetails_ = false;
++		crashFromPoint_ = Nexus::PSPFromPoint();
++		Nexus::PSPCrashed();
+ 		crashReported_ = Reporting::CrashAlreadyReported(Core_GetExceptionInfo());
+ 		if (Reporting::IsEnabled()) {
+ 			Reporting::ReportCrash(Core_GetExceptionInfo(), false);
+@@ -1687,7 +1697,7 @@ void EmuScreen::update() {
+ 	}
+ 	// With cheats or plugins, the button stays up but disabled, to say why there's no report.
+ 	const bool reportBlocked = Reporting::CheatsOrPluginsInEffect();
+-	const bool showReportButton = crashed && !crashReported_ && !Reporting::CrashReportsOff() && (reportBlocked || Reporting::CanReportCrashManually());
++	const bool showReportButton = false && crashed && !crashReported_ && !Reporting::CrashReportsOff() && (reportBlocked || Reporting::CanReportCrashManually());
+ 	reportCrashButton_->SetVisibility(showReportButton ? V_VISIBLE : V_GONE);
+ 	reportCrashButton_->SetEnabled(!reportBlocked);
+ 	reportCrashBlocked_->SetVisibility(showReportButton && reportBlocked ? V_VISIBLE : V_GONE);
+@@ -2292,12 +2302,29 @@ void EmuScreen::renderUI() {
+ 		gameBoot_->Draw(*ctx, PSPScreenBounds());
+ 	}
+ 
++	if ((coreState == CORE_RUNTIME_ERROR || coreState == CORE_STEPPING_CPU) && Core_GetExceptionInfo().type != MIPSExceptionType::NONE && !crashDetails_) {
++		// Lo de siempre, para quien sepa leerlo, está en Ver detalles.
++		const Bounds screen = ctx->GetBounds();
++		const FontStyle &font = ctx->GetTheme().uiFont;
++		ctx->Flush();
++		ctx->Begin();
++		ctx->FillRect(UI::Drawable(0xE0101812), screen);
++		ctx->Flush();
++		ctx->SetFontScale(1.4f, 1.4f);
++		ctx->DrawText(font, "El juego se ha bloqueado", screen.centerX(), screen.centerY() - 90.0f, 0xFFFFFFFF, ALIGN_CENTER);
++		ctx->SetFontScale(1.0f, 1.0f);
++		ctx->DrawTextRect(font, crashFromPoint_ ? "Lo más probable es que el punto guardado esté dañado. Empieza desde el principio y carga la partida desde el menú del propio juego." : "Puede que el archivo del juego esté incompleto, o que un truco o unas texturas le sienten mal.",
++			Bounds(screen.centerX() - 300.0f, screen.centerY() - 60.0f, 600.0f, 110.0f), 0xFFD0D8D0, ALIGN_CENTER | FLAG_WRAP_TEXT);
++		ctx->Flush();
++	}
++
+ 	if (root_) {
+ 		UI::LayoutViewHierarchy(*ctx, RootMargins(), root_, LayoutMode(), UseImmersiveMode());
+ 		root_->Draw(*ctx);
  	}
  
  	if (PSP_IsInited()) {
@@ -169,6 +293,29 @@ index 1f5a4a6..d756e38 100644
  		if ((DebugOverlay)g_Config.iDebugOverlay == DebugOverlay::CONTROL) {
  			DrawControlMapperOverlay(ctx, ctx->GetLayoutBounds(ViewLayoutMode::ApplyInsets, UseImmersiveMode()), g_controlMapper);
  		}
+@@ -2333,7 +2360,7 @@ void EmuScreen::renderUI() {
+ 
+ 	if (coreState == CORE_RUNTIME_ERROR || coreState == CORE_STEPPING_CPU) {
+ 		const MIPSExceptionInfo &info = Core_GetExceptionInfo();
+-		if (info.type != MIPSExceptionType::NONE) {
++		if (info.type != MIPSExceptionType::NONE && crashDetails_) {
+ 			DrawCrashDump(ctx, gamePath_);
+ 		} else {
+ 			// We're somehow in ERROR or STEPPING without a crash dump. This case is what lead
+diff --git a/UI/EmuScreen.h b/UI/EmuScreen.h
+index 127e2c9..e9ce059 100644
+--- a/UI/EmuScreen.h
++++ b/UI/EmuScreen.h
+@@ -157,6 +157,9 @@ class EmuScreen : public UIScreen, protected ControlListener {
+ 	UI::Button *resumeButton_ = nullptr;
+ 	UI::Button *resetButton_ = nullptr;
+ 	UI::Button *backButton_ = nullptr;
++	UI::Button *crashDetailsButton_ = nullptr;
++	bool crashDetails_ = false;
++	bool crashFromPoint_ = false;
+ 	// On the crash screen while reporting is off.
+ 	UI::Button *reportCrashButton_ = nullptr;
+ 	// Under it, when cheats or plugins keep it disabled.
 diff --git a/UI/GamepadEmu.cpp b/UI/GamepadEmu.cpp
 index 7ebba37..100c8ee 100644
 --- a/UI/GamepadEmu.cpp
@@ -191,19 +338,20 @@ index 7ebba37..100c8ee 100644
  		g_gamepadOpacity = 0.0f;
  		return;
 diff --git a/UI/NativeApp.cpp b/UI/NativeApp.cpp
-index ffdc378..7495075 100644
+index ffdc378..820f23d 100644
 --- a/UI/NativeApp.cpp
 +++ b/UI/NativeApp.cpp
-@@ -136,6 +136,8 @@
+@@ -136,6 +136,9 @@
  #include "GPU/GPUCommon.h"
  #include "GPU/Common/PresentationCommon.h"
  #include "UI/ImDebugger/ImDebugger.h"
 +#include "UI/NexusBridge.h"
++#include "UI/NexusGlass.h"
 +#include "UI/NexusPad.h"
  #include "UI/AudioCommon.h"
  #include "UI/Background.h"
  #include "UI/BackgroundAudio.h"
-@@ -826,6 +828,8 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
+@@ -826,6 +829,8 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
  		CreateSysDirectories();
  	}
  
@@ -212,7 +360,7 @@ index ffdc378..7495075 100644
  	// Mount a filesystem
  	g_Config.nandRootDirectory = GetSysDirectory(DIRECTORY_NAND);
  
-@@ -852,6 +856,10 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
+@@ -852,6 +857,10 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
  		skipLogo = true;
  	}
  
@@ -223,15 +371,18 @@ index ffdc378..7495075 100644
  	boot_filename.clear();
  	// No XMB to boot (like from an Android XMB shortcut before installing a firmware), so show where to get one.
  	bool noVSHToBoot = false;
-@@ -1481,6 +1489,7 @@ void NativeFrame(GraphicsContext *graphicsContext) {
+@@ -1481,6 +1490,10 @@ void NativeFrame(GraphicsContext *graphicsContext) {
  	g_draw->BeginFrame(debugFlags);
  
  	g_screenManager->ProcessScreenSwitches();
 +	Nexus::Pump(g_screenManager);
++	if (uiContext && Nexus::GlassButtonsChanged()) {
++		uiContext->InvalidateAtlas();
++	}
  
  	// Process queued events.
  	std::vector<QueuedEvent> inputEvents;
-@@ -1650,7 +1659,10 @@ void NativeFrame(GraphicsContext *graphicsContext) {
+@@ -1650,7 +1663,10 @@ void NativeFrame(GraphicsContext *graphicsContext) {
  
  	if (!(renderFlags & ScreenRenderFlags::HANDLED_THROTTLING)) {
  		// TODO: We should ideally mix this with game audio.
@@ -243,16 +394,16 @@ index ffdc378..7495075 100644
  
  		float refreshRate = System_GetPropertyFloat(SYSPROP_DISPLAY_REFRESH_RATE);
  		static double lastTime = 0.0;
-@@ -1765,7 +1777,7 @@ bool NativeIsAtTopLevel() {
+@@ -1765,7 +1781,7 @@ bool NativeIsAtTopLevel() {
  }
  
  void NativeTouch(const TouchInput &touch) {
 -	if (!g_screenManager) {
-+	if (!g_screenManager || Nexus::MenuVisible()) {
++	if (!g_screenManager || Nexus::WebVisible()) {
  		return;
  	}
  
-@@ -1775,6 +1787,10 @@ void NativeTouch(const TouchInput &touch) {
+@@ -1775,6 +1791,10 @@ void NativeTouch(const TouchInput &touch) {
  		return;
  	}
  
@@ -263,7 +414,7 @@ index ffdc378..7495075 100644
  	QueuedEvent ev{};
  	ev.type = QueuedEventType::TOUCH;
  	ev.touch = touch;
-@@ -1816,7 +1832,25 @@ KeyModifier NativeGetKeyModifiers() {
+@@ -1816,7 +1836,25 @@ KeyModifier NativeGetKeyModifiers() {
  	return g_modifiersPressed;
  }
  
@@ -273,7 +424,7 @@ index ffdc378..7495075 100644
 +	KeyInput key = originalKey;
 +	Nexus::RemapKey(&key);
 +	// Soltar siempre llega, para que nada se quede pulsado al cambiar de pantalla.
-+	if (Nexus::MenuVisible() && (key.flags & KeyInputFlags::DOWN)) {
++	if (Nexus::WebVisible() && (key.flags & KeyInputFlags::DOWN)) {
 +		return false;
 +	}
 +	if (padPause) {
@@ -290,19 +441,132 @@ index ffdc378..7495075 100644
  	double now = time_now_d();
  
  	System_Notify(SystemNotification::ACTIVITY);
-@@ -2027,6 +2061,12 @@ bool NativeKey(const KeyInput &key) {
+@@ -2027,6 +2065,12 @@ bool NativeKey(const KeyInput &key) {
  }
  
  void NativeAxis(const AxisInput *axes, size_t count) {
 +	for (size_t i = 0; i < count; i++) {
 +		Nexus::PadAxis(axes[i]);
 +	}
-+	if (Nexus::MenuVisible()) {
++	if (Nexus::WebVisible()) {
 +		return;
 +	}
  	// VR actions
  	if (IsVREnabled() && !UpdateVRAxis(axes, count)) {
  		return;
+diff --git a/UI/PauseScreen.cpp b/UI/PauseScreen.cpp
+index 8b9cc7f..9a20c48 100644
+--- a/UI/PauseScreen.cpp
++++ b/UI/PauseScreen.cpp
+@@ -61,6 +61,7 @@
+ #include "UI/DevScreens.h"
+ #include "UI/EmuScreen.h"
+ #include "UI/PauseScreen.h"
++#include "UI/NexusBridge.h"
+ #include "UI/LoadStateConfirmScreen.h"
+ #include "UI/GameSettingsScreen.h"
+ #include "UI/ReportScreen.h"
+@@ -384,6 +385,11 @@ void GamePauseScreen::update() {
+ 
+ 	UIBaseDialogScreen::update();
+ 
++	// Al abrirse, y al volver de una de las pantallas de PPSSPP.
++	if (nexus_ && !Nexus::PauseOpen() && !stateLoadDone_ && screenManager()->topScreen() == this) {
++		NexusOpen();
++	}
++
+ 	if (stateLoadDone_ && *stateLoadDone_) {
+ 		stateLoadDone_.reset();
+ 		TriggerFinish(DR_CANCEL);
+@@ -440,9 +446,63 @@ GamePauseScreen::GamePauseScreen(const Path &filename, bool bootPending)
+ 	SaveState::Rescan(saveStatePrefix_);
+ 	g_controlMapper.AddListener(this);
+ 	createdTime_ = time_now_d();
++	nexus_ = Nexus::HasPauseMenu() && !bootPending;
++	if (nexus_) {
++		ScheduleScreenshot(Nexus::PausePhoto("juego"), ScreenshotFormat::JPG, ScreenshotType::Display, 2, [](ScreenshotResult result) {
++			if (result == ScreenshotResult::Success) {
++				Nexus::RunOnUI([] { Nexus::PausePhotoReady(); });
++			}
++		});
++	}
++}
++
++void GamePauseScreen::NexusOpen() {
++	Nexus::OpenPause(Nexus::PSPPauseInfo(), [this](const std::string &action, int number) {
++		if (action == "resume") {
++			TriggerFinish(DR_CANCEL);
++		} else if (action == "save") {
++			// En el primer hueco libre, y si no quedan, en el del punto más viejo.
++			int slot = -1;
++			for (int i = 0; i < g_Config.iSaveStateSlotCount && slot < 0; i++) {
++				if (!SaveState::HasSaveInSlot(saveStatePrefix_, i)) {
++					slot = i;
++				}
++			}
++			if (slot < 0) {
++				slot = std::max(0, SaveState::GetOldestSlot(saveStatePrefix_));
++			}
++			g_Config.iCurrentStateSlot = slot;
++			SaveState::SaveSlot(saveStatePrefix_, slot, &ShowMessageAfterSaveStateAction);
++			TriggerFinish(DR_CANCEL);
++		} else if (action == "load") {
++			Nexus::ClosePause();
++			CloseAfterStateLoad([this, number](SaveState::Callback callback) {
++				SaveState::LoadSlot(saveStatePrefix_, number, callback);
++			});
++		} else if (action == "reset") {
++			Nexus::PSPRestartFresh();
++			TriggerFinish(DR_CANCEL);
++		} else if (action == "apply") {
++			Nexus::PSPSettingsChanged();
++		} else if (action == "exit") {
++			TriggerFinish(DR_OK);
++		} else if (action == "buttons" || action == "screen" || action == "advanced") {
++			Nexus::ClosePause();
++			if (action == "buttons") {
++				screenManager()->push(new TouchControlLayoutScreen(gamePath_));
++			} else if (action == "screen") {
++				screenManager()->push(new DisplayLayoutScreen(gamePath_));
++			} else {
++				screenManager()->push(new GameSettingsScreen(gamePath_));
++			}
++		}
++	});
+ }
+ 
+ GamePauseScreen::~GamePauseScreen() {
++	if (nexus_) {
++		Nexus::ClosePause();
++	}
+ 	g_controlMapper.RemoveListener(this);
+ 	__DisplaySetWasPaused();
+ }
+@@ -554,6 +614,10 @@ UI::Margins GamePauseScreen::RootMargins() const {
+ 
+ void GamePauseScreen::CreateViews() {
+ 	using namespace UI;
++	if (nexus_) {
++		root_ = new LinearLayout(ORIENT_VERTICAL);
++		return;
++	}
+ 
+ 	const bool portrait = GetDeviceOrientation() == DeviceOrientation::Portrait;
+ 
+diff --git a/UI/PauseScreen.h b/UI/PauseScreen.h
+index e4e61d0..f961946 100644
+--- a/UI/PauseScreen.h
++++ b/UI/PauseScreen.h
+@@ -92,6 +92,9 @@ class GamePauseScreen : public UIBaseDialogScreen, protected ControlListener {
+ 
+ 	bool bootPending_ = false;
+ 
++	void NexusOpen();
++	bool nexus_ = false;  // La pausa la enseña el menú de Nexus Emu.
++
+ 	std::string saveStatePrefix_;
+ 	double createdTime_ = 0.0;
+ };
 diff --git a/UI/TouchControlLayoutScreen.cpp b/UI/TouchControlLayoutScreen.cpp
 index ad2e0f3..f84cbad 100644
 --- a/UI/TouchControlLayoutScreen.cpp
@@ -323,15 +587,73 @@ index ad2e0f3..f84cbad 100644
  }
  
  ViewLayoutMode TouchControlLayoutScreen::LayoutMode() const {
+diff --git a/UI/UIAtlas.cpp b/UI/UIAtlas.cpp
+index b7fbf18..12cdfa3 100644
+--- a/UI/UIAtlas.cpp
++++ b/UI/UIAtlas.cpp
+@@ -20,6 +20,7 @@
+ #include "Core/Util/PathUtil.h"
+ 
+ #include "UI/UIAtlas.h"
++#include "UI/NexusGlass.h"
+ 
+ #define NANOSVG_IMPLEMENTATION
+ #define NANOSVGRAST_IMPLEMENTATION
+@@ -46,6 +47,7 @@ struct ImageMeta {
+ 	// If set, the image is a generated round rect corner (see DrawBuffer::DrawRoundRect). In UI units.
+ 	float cornerRadius = 0.0f;
+ 	float cornerThickness = 0.0f;  // 0 = filled, < 0 = inverse corner mask
++	int nexusArt = -1;
+ };
+ 
+ // We add shadows to all line-art images that are used for buttons, to improve visibility.
+@@ -467,6 +469,7 @@ static bool GenerateUIAtlasImage(Atlas *atlas, float dpiScale, Image *dest, int
+ 		for (int i = start; i < end; i++) {
+ 			// Here we could exclude some images from the drop shadow, if desired.
+ 			if (!images[i].IsEmpty()) {
++				Nexus::MakeGlass(imageIDs[i].id, images[i]);
+ 				if (imageIDs[i].addShadow) {
+ 					// DEBUG_LOG(Log::G3D, "Adding drop shadow to %.*s", STR_VIEW(imageIDs[i].id));
+ 					AddDropShadow(images[i], UIDropShadowParams(images[i].scale));
+@@ -503,6 +506,8 @@ static bool GenerateUIAtlasImage(Atlas *atlas, float dpiScale, Image *dest, int
+ 		} else if (equals(imageIDs[i].id, "I_EMPTY")) {
+ 			img.resize(16, 16);
+ 			img.fill(0);
++		} else if (imageIDs[i].nexusArt >= 0) {
++			Nexus::MakeArt(imageIDs[i].nexusArt, dpiScale, img);
+ 		} else if (imageIDs[i].cornerRadius > 0.0f) {
+ 			GenerateRoundRectCorner(img, imageIDs[i].cornerRadius, imageIDs[i].cornerThickness, dpiScale);
+ 		} else {
+@@ -585,6 +590,10 @@ Draw::Texture *GenerateUIAtlas(Draw::DrawContext *draw, Atlas *atlas, float dpiS
+ 			}
+ 		}
+ 
++		for (int i = 0; i < Nexus::ART_IMAGES; i++) {
++			imageIDs.push_back({ Nexus::ArtName(i), false, 0.0f, 0.0f, i });
++		}
++
+ 		g_cachedUIAtlasImage.clear();
+ 		if (!GenerateUIAtlasImage(atlas, dpiScale, &g_cachedUIAtlasImage, draw->GetDeviceCaps().maxTextureSize, imageIDs.data(), imageIDs.size())) {
+ 			ERROR_LOG(Log::G3D, "Failed to generate UI atlas!");
 diff --git a/ios/AppDelegate.mm b/ios/AppDelegate.mm
-index 706f9a6..0528de8 100644
+index 706f9a6..4dd36e6 100644
 --- a/ios/AppDelegate.mm
 +++ b/ios/AppDelegate.mm
-@@ -227,6 +227,7 @@ - (void)exportLibraryToScheme:(NSString *)callerScheme {
+@@ -20,6 +20,8 @@
+ #include <string>
+ #include <vector>
+ 
++#include "UI/NexusBridge.h"
++
+ // TODO: Unfortunate hack to force link SceneDelegate class.
+ // This is necessary because otherwise classes from static libraries aren't loaded.
+ // We should move all the iOS code into the main binary directly to avoid this problem.
+@@ -227,6 +229,8 @@ - (void)exportLibraryToScheme:(NSString *)callerScheme {
  
  #if !PPSSPP_PLATFORM(TVOS)
  - (UIInterfaceOrientationMask)application:(UIApplication *)application supportedInterfaceOrientationsForWindow:(UIWindow *)window {
-+	return UIInterfaceOrientationMaskLandscape;  // Nexus Emu va siempre en horizontal.
++	// El menú, la PSP y la Vita van en horizontal. Los demás juegos, como se ponga el iPhone.
++	return Nexus::PortraitAllowed() ? UIInterfaceOrientationMaskAllButUpsideDown : UIInterfaceOrientationMaskLandscape;
  	if (!System_GetPropertyBool(SYSPROP_CAN_RESTRICT_ORIENTATION)) {
  		// The setting is hidden, so don't act on a value left over from before.
  		return UIInterfaceOrientationMaskAll;

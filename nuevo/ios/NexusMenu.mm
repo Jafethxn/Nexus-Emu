@@ -33,8 +33,10 @@ static std::string FromJS(id value) {
 	NSMutableSet *_tasks;  // Peticiones sin contestar. Solo en el hilo principal.
 	dispatch_queue_t _queue;
 	BOOL _ready;
+	NSString *_pauseJSON;  // La pausa que se está enseñando.
 	CADisplayLink *_padLink;
 	std::string _padName;
+	std::string _modGame;  // A qué juego va el mod que se está eligiendo.
 	uint32_t _padButtons;
 	float _padAxes[4];
 }
@@ -86,6 +88,10 @@ static std::string FromJS(id value) {
 	Nexus::SetMenuListener([](bool visible) {
 		dispatch_async(dispatch_get_main_queue(), ^{ [[NexusMenu shared] show:visible]; });
 	});
+	Nexus::SetPauseListener([](const std::string &json) {
+		NSString *text = ToNS(json);
+		dispatch_async(dispatch_get_main_queue(), ^{ [[NexusMenu shared] pause:text]; });
+	});
 	Nexus::SetTouchListener([](const std::string &json) {
 		NSString *text = ToNS(json);
 		dispatch_async(dispatch_get_main_queue(), ^{
@@ -107,6 +113,29 @@ static std::string FromJS(id value) {
 	[self lockZoom];
 }
 
+// Texto vacío: se quita. La página se prepara antes de enseñarla, para que no se vea el menú de golpe.
+- (void)pause:(NSString *)json {
+	if (json.length == 0) {
+		_pauseJSON = nil;
+		[self run:@"Nexus.pause('')"];
+		_web.hidden = !Nexus::MenuVisible();
+		return;
+	}
+	const BOOL photo = [json isEqualToString:@"photo"];
+	if (!photo) {
+		_pauseJSON = json;
+	}
+	if (!_ready) {
+		return;  // Se enseña en cuanto la página avise.
+	}
+	NSString *script = [NSString stringWithFormat:@"Nexus.pause(%@)", [self literal:json]];
+	[_web evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+		if (!photo && Nexus::PauseOpen()) {
+			self->_web.hidden = NO;
+		}
+	}];
+}
+
 - (void)show:(BOOL)visible {
 	_web.hidden = !visible;
 	[self lockZoom];
@@ -118,7 +147,7 @@ static std::string FromJS(id value) {
 
 // La página no puede leer el mando ella misma: WebKit se quedaría con él y no llegaría a los juegos.
 - (void)sendPad {
-	if (!_ready || !Nexus::MenuVisible()) {
+	if (!_ready || !Nexus::WebVisible()) {
 		return;
 	}
 	const Nexus::PadState pad = Nexus::PadNow();
@@ -193,23 +222,42 @@ static std::string FromJS(id value) {
 		if (!state.empty()) {
 			[self run:[NSString stringWithFormat:@"Nexus.setState(%@)", [self literal:ToNS(state)]]];
 		}
-		[self run:@"Nexus.start()"];
+		// Si iOS ha tenido que cargar otra vez la página en medio de un juego, nada de animación de entrada.
+		[self run:Nexus::MenuVisible() ? @"Nexus.start()" : @"Nexus.resume()"];
 		[self sendBattery];
 		[self sendLibrary];
+		if (_pauseJSON != nil) {
+			[self pause:_pauseJSON];
+		}
 	} else if (type == "state") {
 		const std::string data = FromJS(body[@"data"]);
 		dispatch_async(_queue, ^{ Nexus::SetState(data); });
 	} else if (type == "play") {
 		// Por la misma cola que el estado, para que el juego arranque con los últimos ajustes.
-		const bool fresh = [body[@"fresh"] isKindOfClass:[NSNumber class]] && [body[@"fresh"] boolValue];
-		dispatch_async(_queue, ^{ Nexus::Boot(gameId, profile, fresh); });
+		const int point = [body[@"point"] isKindOfClass:[NSNumber class]] ? [body[@"point"] intValue] : 0;
+		dispatch_async(_queue, ^{ Nexus::Boot(gameId, profile, point); });
+	} else if (type == "importmod") {
+		_modGame = gameId;
+		[self pickFiles:NO];
+	} else if (type == "delmod") {
+		const std::string name = FromJS(body[@"name"]);
+		dispatch_async(_queue, ^{
+			Nexus::DeleteMod(gameId, name);
+			dispatch_async(dispatch_get_main_queue(), ^{ [self sendLibrary]; });
+		});
+	} else if (type == "pause") {
+		const std::string action = FromJS(body[@"a"]);
+		const int number = [body[@"n"] isKindOfClass:[NSNumber class]] ? [body[@"n"] intValue] : 0;
+		// Detrás de lo que haya que guardar.
+		dispatch_async(_queue, ^{ Nexus::PauseAction(action, number); });
 	} else if (type == "rumble") {
 		Nexus::Rumble(1.0f);
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ Nexus::Rumble(0.0f); });
 	} else if (type == "reload") {
 		[self sendLibrary];
 	} else if (type == "import") {
-		[self pickGames];
+		_modGame.clear();
+		[self pickFiles:YES];
 	} else if (type == "delsave" || type == "delgame") {
 		dispatch_async(_queue, ^{
 			const bool ok = type == "delsave" ? Nexus::DeleteSaves(gameId, profile) : Nexus::DeleteGame(gameId);
@@ -223,16 +271,34 @@ static std::string FromJS(id value) {
 
 #pragma mark - Añadir juegos
 
-- (void)pickGames {
+// Para añadir juegos, o un mod si se sabe a qué juego.
+- (void)pickFiles:(BOOL)many {
 	// Se puede elegir cualquier archivo: iOS no conoce la mayoría de los formatos de juegos.
 	UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ UTTypeItem ] asCopy:YES];
-	picker.allowsMultipleSelection = YES;
+	picker.allowsMultipleSelection = many;
 	picker.delegate = self;
 	[_controller presentViewController:picker animated:YES completion:nil];
 }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-	[self importCopies:urls];
+	if (_modGame.empty()) {
+		[self importCopies:urls];
+		return;
+	}
+	const std::string gameId = _modGame;
+	_modGame.clear();
+	NSURL *url = urls.firstObject;
+	if (url == nil) {
+		return;
+	}
+	[self run:@"Nexus.busy('Añadiendo… No cierres la app')"];
+	dispatch_async(_queue, ^{
+		const std::string error = Nexus::ImportMod(Path(std::string(url.fileSystemRepresentation)), gameId);
+		dispatch_async(dispatch_get_main_queue(), ^{
+			[self run:[NSString stringWithFormat:@"Nexus.modAdded(%@)", [self literal:ToNS(error)]]];
+			[self sendLibrary];
+		});
+	});
 }
 
 // Estos archivos ya son copias nuestras, así que se mueven.
@@ -307,10 +373,15 @@ static std::string FromJS(id value) {
 				data = [NSData dataWithBytes:png.data() length:png.size()];
 				type = @"image/png";
 			}
+		} else if ([path hasPrefix:@"/foto/"]) {
+			const Path photo = Nexus::PausePhoto(std::string([path substringFromIndex:6].UTF8String));
+			data = photo.empty() ? nil : [NSData dataWithContentsOfFile:ToNS(photo.ToString())];
+			const uint8_t *bytes = (const uint8_t *)data.bytes;
+			type = data.length > 1 && bytes[0] == 0xFF ? @"image/jpeg" : @"image/png";
 		} else if (![path containsString:@".."]) {
 			NSString *root = [[NSBundle mainBundle].resourcePath stringByAppendingPathComponent:@"assets/nexus"];
 			data = [NSData dataWithContentsOfFile:[root stringByAppendingPathComponent:path]];
-			type = @{ @"html" : @"text/html", @"css" : @"text/css", @"js" : @"text/javascript", @"webp" : @"image/webp", @"m4a" : @"audio/mp4" }[path.pathExtension] ?: type;
+			type = @{ @"html" : @"text/html", @"css" : @"text/css", @"js" : @"text/javascript", @"webp" : @"image/webp", @"m4a" : @"audio/mp4", @"mp4" : @"video/mp4" }[path.pathExtension] ?: type;
 		}
 		dispatch_async(dispatch_get_main_queue(), ^{
 			if (![self->_tasks containsObject:task]) {

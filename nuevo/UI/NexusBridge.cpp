@@ -37,11 +37,20 @@
 #include "Core/ConfigValues.h"
 #include "Core/Loaders.h"
 #include "Core/Util/GameManager.h"
+#include "Core/Core.h"
+#include "Core/ELF/ParamSFO.h"
+#include "Core/System.h"
+#include "Core/MIPS/MIPS.h"
+#include "Core/SaveState.h"
 #include "Core/Util/PathUtil.h"
 #include "UI/GameInfoCache.h"
 #include "UI/NexusBridge.h"
+#include "UI/NexusGlass.h"
+
+#include "zlib.h"
 #include "UI/NexusCore.h"
 #include "UI/NexusPad.h"
+#include "UI/NexusPatch.h"
 #include "UI/NexusReport.h"
 
 namespace Nexus {
@@ -99,6 +108,7 @@ void Init() {
 	g_base = g_Config.memStickDirectory;
 	File::CreateFullPath(GamesDir());
 	ReportInit(g_base);
+	g_texturesDirectory = g_base / "Texturas";  // Las mismas para todos los perfiles, que ocupan mucho.
 
 	std::string state, profile;
 	if (File::ReadTextFileToString(StateFile(), &state)) {
@@ -114,6 +124,81 @@ void Init() {
 
 bool Enabled() { return g_enabled; }
 bool MenuVisible() { return g_menuVisible; }
+
+static std::function<void(const std::string &)> g_pauseListener;
+static std::function<void(const std::string &, int)> g_pauseAct;
+static PauseInfo g_pause;
+static std::atomic<bool> g_pauseOpen;
+
+void SetPauseListener(std::function<void(const std::string &)> listener) { g_pauseListener = std::move(listener); }
+bool HasPauseMenu() { return (bool)g_pauseListener; }
+bool PauseOpen() { return g_pauseOpen; }
+bool WebVisible() { return g_menuVisible || g_pauseOpen; }
+
+void OpenPause(const PauseInfo &info, std::function<void(const std::string &, int)> act) {
+	{
+		std::lock_guard<std::mutex> guard(g_lock);
+		g_pause = info;
+	}
+	g_pauseAct = std::move(act);
+	g_pauseOpen = true;
+	json::JsonWriter json;
+	json.begin();
+	json.writeString("c", info.console);
+	json.writeString("id", info.gameId);
+	json.writeString("profile", info.profile);
+	json.writeInt("discs", info.discs);
+	json.pushArray("points");
+	for (const auto &point : info.points) {
+		json.pushDict();
+		json.writeFloat("t", (double)point.time);
+		json.writeInt("n", point.number);
+		json.writeBool("photo", File::Exists(point.photo));
+		json.pop();
+	}
+	json.pop();
+	json.end();
+	if (g_pauseListener) {
+		g_pauseListener(json.str());
+	}
+}
+
+void ClosePause() {
+	if (g_pauseOpen.exchange(false)) {
+		g_pauseAct = nullptr;
+		if (g_pauseListener) {
+			g_pauseListener("");
+		}
+	}
+}
+
+void PauseAction(const std::string &action, int number) {
+	RunOnUI([action, number] {
+		if (g_pauseOpen && g_pauseAct) {
+			const auto act = g_pauseAct;  // Una copia: puede cerrar la pausa mientras se ejecuta.
+			act(action, number);
+		}
+	});
+}
+
+Path PausePhoto(const std::string &name) {
+	if (name == "juego") {
+		return g_base / ".pausa.img";
+	}
+	std::lock_guard<std::mutex> guard(g_lock);
+	for (const auto &point : g_pause.points) {
+		if (std::to_string(point.number) == name) {
+			return point.photo;
+		}
+	}
+	return Path();
+}
+
+void PausePhotoReady() {
+	if (g_pauseOpen && g_pauseListener) {
+		g_pauseListener("photo");
+	}
+}
 
 void SetMenuListener(std::function<void(bool)> listener) {
 	RunOnUI([listener] {
@@ -140,6 +225,9 @@ static void RunTest() {
 	if (frame++ == 0) {
 		SplitString(getenv("NEXUS_TEST"), ';', steps);
 		SetMenuListener([](bool visible) { printf("NEXUS menu=%d\n", visible); fflush(stdout); });
+		if (getenv("NEXUS_PAUSE")) {
+			SetPauseListener([](const std::string &json) { printf("NEXUS pausa=%s\n", json.c_str()); fflush(stdout); });
+		}
 	}
 	for (const std::string &step : steps) {
 		std::vector<std::string> part;
@@ -161,9 +249,15 @@ static void RunTest() {
 				fflush(stdout);
 			}).detach();
 		} else if (part[1] == "boot") {
-			Boot(part[2], part[3], part.size() > 4);
+			Boot(part[2], part[3], part.size() > 4 ? atoi(part[4].c_str()) : 0);
 		} else if (part[1] == "stop") {
 			System_PostUIMessage(UIMessage::REQUEST_GAME_STOP);
+		} else if (part[1] == "mod") {
+			printf("NEXUS mod='%s'\n", ImportMod(Path(part[2]), part[3]).c_str());
+		} else if (part[1] == "act") {
+			PauseAction(part[2], part.size() > 3 ? atoi(part[3].c_str()) : 0);
+		} else if (part[1] == "psperr") {
+			Core_MemoryException(0x7c27, 1, currentMIPS->pc, MemoryExceptionType::WRITE_WORD, "", true);
 		} else if (part[1] == "delsave") {
 			printf("NEXUS delsave=%d\n", DeleteSaves(part[2], part[3]));
 		} else if (part[1] == "delgame") {
@@ -304,12 +398,30 @@ void TouchEdited(const TouchEdit &edit) {
 	json::JsonWriter json;
 	json.begin();
 	json.writeString("c", edit.console);
+	json.writeString("g", edit.game);
+	if (!edit.layout.empty()) {
+		json.writeString("sk", edit.layout);
+		json.pushArray("scr");
+		for (const auto &spot : edit.screens) {
+			json.pushArray();
+			json.writeFloat(std::round(spot.x * 1000.0f) / 10.0f);
+			json.writeFloat(std::round(spot.y * 1000.0f) / 10.0f);
+			json.writeFloat(std::round(spot.w * 1000.0f) / 10.0f);
+			json.pop();
+		}
+		json.pop();
+	} else {
+		json.writeString("k", edit.portrait ? "posv" : "pos");
+	}
 	json.pushDict("pos");
 	for (const auto &button : edit.buttons) {
 		json.pushArray(button.name);
 		json.writeFloat(std::round(button.x * 1000.0f) / 10.0f);
 		json.writeFloat(std::round(button.y * 1000.0f) / 10.0f);
 		json.writeFloat(std::round(button.scale * 100.0f));
+		if (button.shape) {
+			json.writeInt(button.shape);
+		}
 		json.pop();
 	}
 	json.pop();
@@ -349,6 +461,12 @@ static json::JsonGet ProfileConsole(json::JsonReader &reader, const std::string 
 	}
 	const json::JsonGet old = reader.root().getDict(what);
 	return !old ? json::JsonGet(JSON_NULL) : !strcmp(what, "map") ? old : old.getDict(console);
+}
+
+// Los botones de la pantalla: los de este juego si tiene los suyos, y si no los de la consola.
+static json::JsonGet ProfileTouch(json::JsonReader &reader, const std::string &profile, const char *console, const std::string &gameId) {
+	const json::JsonGet own = gameId.empty() ? json::JsonGet(JSON_NULL) : ProfileConsole(reader, profile, "touchg", gameId.c_str());
+	return own ? own : ProfileConsole(reader, profile, "touch", console);
 }
 
 // Los botones del mando que ha cambiado este perfil en esta consola.
@@ -498,14 +616,113 @@ static bool BelongsTo(const std::string &name, const std::string &discId) {
 	return !discId.empty() && startsWith(name, discId);
 }
 
+// ---- Mods ----
+
+// Los de cada juego, en su carpeta, con el nombre de su archivo.
+static Path ModsDir(const Path &game) { return g_base / "Mods" / game.GetFilename(); }
+
+struct Mods {
+	std::vector<Path> patches;
+	std::vector<std::string> cheats, cheatNames;
+	bool textures = true;
+	std::string tag;  // Un punto guardado con un parche no vale sin él.
+};
+
+// mods: { juego: { p: [parches encendidos], c: [{ n, code, on }], tex } }
+static Mods ModsOf(const json::JsonGet &root, const std::string &gameId, const Path &game) {
+	Mods mods;
+	const json::JsonGet all = root.getDict("mods");
+	const json::JsonGet mine = all ? all.getDict(gameId.c_str()) : json::JsonGet(JSON_NULL);
+	if (!mine) {
+		return mods;
+	}
+	mods.textures = mine.getBoolOr("tex", true);
+	std::string names;
+	if (const JsonNode *list = mine.getArray("p")) {
+		for (const JsonNode *node : list->value) {
+			if (node->value.getTag() != JSON_STRING) {
+				continue;
+			}
+			const std::string name = node->value.toString();
+			const Path file = ModsDir(game) / name;
+			if (!name.empty() && name.find('/') == std::string::npos && File::Exists(file)) {
+				mods.patches.push_back(file);
+				names += name + "\n";
+			}
+		}
+	}
+	if (!names.empty()) {
+		mods.tag = StringFromFormat(".m%08x", (uint32_t)crc32(0, (const Bytef *)names.data(), (uInt)names.size()));
+	}
+	if (const JsonNode *list = mine.getArray("c")) {
+		for (const JsonNode *node : list->value) {
+			std::string code;
+			if (node->value.getTag() != JSON_OBJECT) {
+				continue;
+			}
+			const json::JsonGet cheat(node->value);
+			if (cheat.getBoolOr("on", false) && cheat.getString("code", &code) && !code.empty()) {
+				mods.cheats.push_back(code);
+				mods.cheatNames.push_back(cheat.getStringOr("n", "Truco"));
+			}
+		}
+	}
+	return mods;
+}
+
+static Path PointPath(const std::string &profile, const System *system, const Path &game, const std::string &tag, int point) {
+	return CoreSavePath(profile, system, game, (tag + ".state" + (point ? std::to_string(point) : "")).c_str());
+}
+
+static std::string PointKey(const std::string &profile, const std::string &gameId, uint64_t time) {
+	return profile + "\t" + gameId + "\t" + std::to_string(time);
+}
+
+// Los puntos de un juego, del más nuevo al más viejo. number es lo que hay que pasarle a Boot.
+struct Point { uint64_t time; int number; };
+static std::vector<Point> PointsOf(const std::string &profile, const Path &game, const std::string &discId, const System *system, const std::string &tag) {
+	std::vector<Point> points;
+	if (system) {
+		for (int i = 0; i < POINTS; i++) {
+			File::FileInfo file;
+			if (File::GetFileInfo(PointPath(profile, system, game, tag, i), &file) && file.exists) {
+				points.push_back({ (uint64_t)file.mtime, i });
+			}
+		}
+		return points;
+	}
+	std::vector<File::FileInfo> files;
+	File::GetFilesInDir(GetPSPFolderOf(ProfileDir(profile)) / "PPSSPP_STATE", &files, "ppst:");
+	for (const auto &file : files) {
+		// JUEGO_VERSION_HUECO.ppst
+		const size_t line = file.name.rfind('_');
+		if (BelongsTo(file.name, discId) && line != std::string::npos && isdigit((unsigned char)file.name[line + 1])) {
+			points.push_back({ (uint64_t)file.mtime, atoi(file.name.c_str() + line + 1) });
+		}
+	}
+	std::sort(points.begin(), points.end(), [](const Point &a, const Point &b) { return a.time > b.time; });
+	return points;
+}
+
 // Las carpetas de partidas y los puntos de guardado de un juego.
 static std::vector<File::FileInfo> SavesOf(const std::string &profile, const Path &game, const std::string &discId, const System *system) {
 	std::vector<File::FileInfo> saves;
 	if (system) {
-		for (const char *extension : { ".srm", ".sav", ".state" }) {
+		for (const char *extension : { ".srm", ".sav" }) {
 			File::FileInfo file;
 			if (File::GetFileInfo(CoreSavePath(profile, system, game, extension), &file) && file.exists) {
 				file.name = CoreSavePath(profile, system, game, extension).GetFilename();
+				saves.push_back(file);
+			}
+		}
+		// Los puntos, también los de cuando había parches.
+		const Path any = CoreSavePath(profile, system, game, "");
+		std::vector<File::FileInfo> files;
+		File::GetFilesInDir(any.NavigateUp(), &files);
+		for (const auto &file : files) {
+			const std::string rest = startsWith(file.name, any.GetFilename()) ? file.name.substr(any.GetFilename().size()) : "";
+			const size_t dot = rest.rfind(".state");  // Y su foto, con .png detrás.
+			if (dot != std::string::npos && (rest.size() <= dot + 7 || (rest.size() <= dot + 11 && endsWith(rest, ".png"))) && (dot == 0 || (startsWith(rest, ".m") && dot == 10))) {
 				saves.push_back(file);
 			}
 		}
@@ -621,18 +838,47 @@ std::string LibraryJSON() {
 		w.pop();
 	}
 	w.pop();
-	// Los que tienen un punto desde el que seguir.
+	const std::string state = GetState();
+	json::JsonReader reader(state.data(), state.size());
+	const json::JsonGet root = reader.ok() ? reader.root() : json::JsonGet(JSON_NULL);
+	// Los puntos desde los que se puede seguir, y si alguno bloqueó el juego.
 	w.pushDict("cont");
 	for (const std::string &profile : ProfileIds()) {
 		w.pushDict(profile);
 		for (const auto &[key, path, code, system] : ids) {
-			for (const auto &save : SavesOf(profile, path, code, system)) {
-				if (endsWith(save.name, system ? ".state" : ".ppst")) {
-					w.writeBool(key, true);
-					break;
-				}
+			const std::string tag = root && system ? ModsOf(root, key, path).tag : "";
+			const std::vector<Point> points = PointsOf(profile, path, code, system, tag);
+			if (points.empty()) {
+				continue;
 			}
+			w.pushArray(key);
+			for (const Point &point : points) {
+				w.pushDict();
+				w.writeFloat("t", (double)point.time);
+				w.writeInt("n", point.number);
+				w.writeBool("bad", PointIsBad(PointKey(profile, key, point.time)));
+				w.pop();
+			}
+			w.pop();
 		}
+		w.pop();
+	}
+	w.pop();
+	w.pushDict("mods");
+	for (const auto &[key, path, code, system] : ids) {
+		std::vector<File::FileInfo> files;
+		File::GetFilesInDir(ModsDir(path), &files, "ips:ups:bps:");
+		const bool textures = !system && !code.empty() && File::Exists(g_base / "Texturas" / code / "textures.ini");
+		if (files.empty() && !textures) {
+			continue;
+		}
+		w.pushDict(key);
+		w.pushArray("p");
+		for (const auto &file : files) {
+			w.writeString(file.name);
+		}
+		w.pop();
+		w.writeBool("tex", textures);
 		w.pop();
 	}
 	w.pop();
@@ -788,6 +1034,116 @@ std::string ImportFile(const Path &file) {
 	return "";
 }
 
+std::string ImportMod(const Path &file, const std::string &gameId) {
+	Path game;
+	if (!GamePath(gameId, &game)) {
+		return "No se encuentra el juego.";
+	}
+	const std::string extension = file.GetFileExtension(), name = file.GetFilename();
+	const char *console = ConsoleOfGame(game);
+	const bool cartridge = console && FindSystem(console) && !equals(console, "ps1");
+	if (extension == ".ips" || extension == ".ups" || extension == ".bps") {
+		if (!cartridge) {
+			return "Los parches solo valen para los juegos de Nintendo.";
+		}
+		// Se prueba antes de guardarlo, para decirlo aquí y no al jugar.
+		std::string patch, rom;
+		if (!File::ReadBinaryFileToString(file, &patch) || !File::ReadBinaryFileToString(game, &rom)) {
+			return "No se pudo leer " + name + ".";
+		}
+		const std::string error = ApplyPatch(patch, &rom);
+		if (!error.empty()) {
+			return error;
+		}
+		File::CreateFullPath(ModsDir(game));
+		const Path dest = ModsDir(game) / name;
+		File::Delete(dest, true);
+		return File::Move(file, dest) ? "" : "No se pudo guardar el parche. Mira si te queda espacio.";
+	}
+	if (extension != ".zip") {
+		return cartridge ? "Los parches son archivos .ips, .ups o .bps." : "Las texturas vienen en un archivo .zip.";
+	}
+	if (!console || !equals(console, "psp")) {
+		return "Las texturas solo valen para los juegos de PSP. Si el .zip lleva un parche, descomprímelo antes.";
+	}
+	const std::string code = InfoOf(game, GameInfoFlags::PARAM_SFO)->id;
+	std::unique_ptr<VFSBackend> reader(ZipFileReader::Create(file, ""));
+	if (code.empty() || !reader) {
+		return "No se pudo abrir " + name + ".";
+	}
+	// La carpeta que tenga textures.ini es el paquete, esté donde esté dentro del .zip.
+	std::string root;
+	bool found = false;
+	std::function<void(const std::string &, int)> look = [&](const std::string &dir, int depth) {
+		std::vector<File::FileInfo> files;
+		if (found || !reader->GetFileListing(dir, &files, nullptr)) {
+			return;
+		}
+		for (const auto &one : files) {
+			if (!one.isDirectory && equalsNoCase(one.name, "textures.ini")) {
+				root = dir;
+				found = true;
+				return;
+			}
+		}
+		for (const auto &one : files) {
+			if (one.isDirectory && depth < 4) {
+				look(dir.empty() ? one.name : dir + "/" + one.name, depth + 1);
+			}
+		}
+	};
+	look("", 0);
+	if (!found) {
+		return "Ese .zip no es un paquete de texturas de PPSSPP: le falta textures.ini.";
+	}
+	const Path temp = g_base / "Texturas" / (code + ".nuevo"), dest = g_base / "Texturas" / code;
+	File::DeleteDirRecursively(temp);
+	bool ok = true;
+	std::function<void(const std::string &, const Path &, int)> extract = [&](const std::string &dir, const Path &to, int depth) {
+		std::vector<File::FileInfo> files;
+		if (!ok || !reader->GetFileListing(dir, &files, nullptr)) {
+			return;
+		}
+		File::CreateFullPath(to);
+		for (const auto &one : files) {
+			const std::string inside = dir.empty() ? one.name : dir + "/" + one.name;
+			if (one.name.empty() || HasParentDirComponent(one.name) || one.name.find('/') != std::string::npos) {
+				continue;
+			}
+			if (one.isDirectory) {
+				if (depth < 12) {
+					extract(inside, to / one.name, depth + 1);
+				}
+				continue;
+			}
+			size_t size = 0;
+			std::unique_ptr<uint8_t[]> data(reader->ReadFile(inside, &size));
+			ok = ok && data && File::WriteDataToFile(false, data.get(), size, to / one.name);
+		}
+	};
+	extract(root, temp, 0);
+	if (!ok) {
+		File::DeleteDirRecursively(temp);
+		return "No se pudo sacar el paquete. Mira si te queda espacio.";
+	}
+	File::DeleteDirRecursively(dest);
+	File::Rename(temp, dest);
+	File::Delete(file, true);
+	return "";
+}
+
+bool DeleteMod(const std::string &gameId, const std::string &name) {
+	Path game;
+	if (!GamePath(gameId, &game) || name.empty() || name.find('/') != std::string::npos || HasParentDirComponent(name)) {
+		return false;
+	}
+	if (name == "texturas") {
+		const std::string code = InfoOf(game, GameInfoFlags::PARAM_SFO)->id;
+		return !code.empty() && File::DeleteDirRecursively(g_base / "Texturas" / code);
+	}
+	return File::Delete(ModsDir(game) / name);
+}
+
 bool DeleteGame(const std::string &gameId) {
 	Path path;
 	const bool inProfile = startsWith(gameId, "Perfiles/") && gameId.find("/PSP/GAME/") != std::string::npos;
@@ -830,7 +1186,7 @@ bool DeleteSaves(const std::string &gameId, const std::string &profile) {
 // ---- Jugar ----
 
 // Donde haya puesto el jugador ese botón, o su sitio de siempre.
-static void TouchPosition(const json::JsonGet &positions, const char *name, float x, float y, float xy[3]) {
+static void TouchPosition(const json::JsonGet &positions, const char *name, float x, float y, float xy[3], int *shape = nullptr) {
 	xy[0] = x;
 	xy[1] = y;
 	xy[2] = 1.0f;  // Su tamaño, aparte del general.
@@ -842,11 +1198,15 @@ static void TouchPosition(const json::JsonGet &positions, const char *name, floa
 				const float number = (float)value->value.toNumber() / 100.0f;
 				xy[i] = i < 2 ? std::clamp(number, 0.02f, 0.98f) : std::clamp(number, 0.5f, 2.0f);
 				i++;
+			} else if (i == 3 && shape && value->value.getTag() == JSON_NUMBER) {
+				*shape = std::clamp((int)value->value.toNumber(), 0, SHAPE_COUNT - 1);
+				i++;
 			}
 		}
 	}
 }
 
+static std::string g_pspGame, g_pspProfile;
 static constexpr float PSP_SCALE = 1.15f;
 static float g_pspTouchSize = 1.0f;
 
@@ -881,6 +1241,7 @@ void PSPTouchEdited(const TouchControlConfig &config) {
 	}
 	TouchEdit edit;
 	edit.console = "psp";
+	edit.game = g_pspGame;
 	const std::pair<const char *, const ConfigTouchPos *> buttons[] = {
 		{ "l", &config.touchLKey }, { "r", &config.touchRKey }, { "dp", &config.touchDpad }, { "bt", &config.touchActionButtonCenter },
 		{ "ls", &config.touchAnalogStick }, { "se", &config.touchSelectKey }, { "st", &config.touchStartKey },
@@ -892,7 +1253,8 @@ void PSPTouchEdited(const TouchControlConfig &config) {
 }
 
 // Las demás consolas no pasan por la configuración de PPSSPP: tienen su propia pantalla.
-static CoreSettings CoreSettingsFor(const System *system, const char *console, const Path &game, const std::string &profile) {
+static void ApplyPSPMods(const std::string &gameId, const Path &game, const std::string &code);
+static CoreSettings CoreSettingsFor(const System *system, const char *console, const Path &game, const std::string &profile, const std::string &gameId) {
 	CoreSettings core;
 	core.system = system;
 	const auto discFile = [](const Path &path) {
@@ -905,7 +1267,6 @@ static CoreSettings CoreSettingsFor(const System *system, const char *console, c
 	};
 	core.game = discFile(game);
 	core.memoryCard = CoreSavePath(profile, system, game, ".srm");
-	core.saveState = CoreSavePath(profile, system, game, ".state");
 	core.biosDir = g_base / "BIOS";
 	int number = 0;
 	const std::string name = DiscName(game, &number);
@@ -928,7 +1289,7 @@ static CoreSettings CoreSettingsFor(const System *system, const char *console, c
 
 	const std::string state = GetState();
 	json::JsonReader reader(state.data(), state.size());
-	json::JsonGet touch(JSON_NULL), positions(JSON_NULL);
+	json::JsonGet touch(JSON_NULL), positions(JSON_NULL), upright(JSON_NULL);
 	if (reader.ok()) {
 		const json::JsonGet root = reader.root();
 		if (const json::JsonGet g = root.getDict("g")) {
@@ -939,32 +1300,59 @@ static CoreSettings CoreSettingsFor(const System *system, const char *console, c
 			const std::string aspect = g.getStringOr("asp", "Original");
 			core.aspect = aspect == "Estirada" ? 1 : aspect == "Completa" ? 2 : 0;
 			core.showFps = g.getBoolOr("fps", false);
+			core.crop = g.getBoolOr("crop", true);
+			SetGlassButtons(strcmp(g.getStringOr("btn", "Cristal"), "Clásico") != 0);
 		}
 		if (const json::JsonGet a = root.getDict("a")) {
 			core.volume = a.getBoolOr("mute", false) ? 0.0f : std::clamp(a.getInt("vol", 100), 0, 100) / 100.0f;
 		}
 		if (const json::JsonGet sys = root.getDict("sys")) {
 			core.resume = sys.getBoolOr("resume", true);
+			core.rotate = sys.getBoolOr("rot", true);
 		}
-		touch = ProfileConsole(reader, profile, "touch", console);
+		touch = ProfileTouch(reader, profile, console, gameId);
 	}
 	if (touch) {
 		core.touchSize = std::clamp(touch.getInt("size", 100), 60, 150) / 100.0f;
 		core.touchOpacity = std::clamp(touch.getInt("op", 75), 10, 100) / 100.0f;
 		positions = touch.getDict("pos");
+		upright = touch.getDict("posv");
+		if (const json::JsonGet screens = touch.getDict("scr")) {
+			for (int i = 0; i < LAYOUTS; i++) {
+				const JsonNode *list = screens.getArray(g_layoutNames[i]);
+				int n = 0;
+				for (const JsonNode *spot : list ? list->value : JsonValue(JSON_NULL)) {
+					float place[3]{};
+					int k = 0;
+					if (n < 2 && spot->value.getTag() == JSON_ARRAY) {
+						for (const JsonNode *value : spot->value) {
+							if (k < 3 && value->value.getTag() == JSON_NUMBER) {
+								place[k++] = (float)value->value.toNumber() / 100.0f;
+							}
+						}
+					}
+					if (k == 3) {
+						core.screens[i][n] = { true, std::clamp(place[0], 0.0f, 1.0f), std::clamp(place[1], 0.0f, 1.0f), std::clamp(place[2], 0.0f, 1.3f) };
+					}
+					n++;
+				}
+			}
+		}
 	}
-	const TouchPlace *places = TouchPlaces(system);
-	for (int i = 0; i < TOUCH_BUTTONS; i++) {
-		float place[3];
-		TouchPosition(positions, places[i].name, places[i].x, places[i].y, place);
-		core.touchPos[i][0] = place[0];
-		core.touchPos[i][1] = place[1];
-		core.touchScale[i] = place[2];
+	for (int portrait = 0; portrait < 2; portrait++) {
+		const TouchPlace *places = TouchPlaces(system, portrait != 0);
+		for (int i = 0; i < TOUCH_BUTTONS; i++) {
+			float place[3];
+			TouchPosition(portrait ? upright : positions, places[i].name, places[i].x, places[i].y, place, &core.buttons[portrait].shape[i]);
+			core.buttons[portrait].pos[i][0] = place[0];
+			core.buttons[portrait].pos[i][1] = place[1];
+			core.buttons[portrait].scale[i] = place[2];
+		}
 	}
 	return core;
 }
 
-static void ApplySettings(const std::string &profile) {
+static void ApplySettings(const std::string &profile, const std::string &gameId) {
 	const std::string state = GetState();
 	json::JsonReader reader(state.data(), state.size());
 	if (!reader.ok()) {
@@ -972,6 +1360,8 @@ static void ApplySettings(const std::string &profile) {
 	}
 	const json::JsonGet root = reader.root();
 	if (const json::JsonGet g = root.getDict("g")) {
+		SetGlassButtons(strcmp(g.getStringOr("btn", "Cristal"), "Clásico") != 0);
+		g_Config.iTouchButtonStyle = GlassButtons() ? 2 : 1;  // El 2 se enciende al pulsar.
 		g_Config.iInternalResolution = std::clamp(atoi(g.getStringOr("res", "2x")), 1, 4);
 		DisplayLayoutConfig &display = g_Config.GetDisplayLayoutConfig(DeviceOrientation::Landscape);
 		const std::string filter = g.getStringOr("fil", "Suave");
@@ -1000,11 +1390,111 @@ static void ApplySettings(const std::string &profile) {
 		g_Config.bEnableWlan = n.getBoolOr("on", false);
 		g_Config.sNickName = n.getStringOr("nick", "Jugador");
 	}
-	ApplyTouch(ProfileConsole(reader, profile, "touch", "psp"));
+	ApplyTouch(ProfileTouch(reader, profile, "psp", gameId));
 }
 
-void Boot(const std::string &gameId, const std::string &profile, bool fresh) {
-	RunOnUI([gameId, profile, fresh] {
+static bool g_pspFromPoint;
+static std::atomic<bool> g_portrait;
+
+bool PortraitAllowed() { return g_portrait; }
+void SetPortraitAllowed(bool allowed) {
+	if (g_portrait.exchange(allowed) != allowed) {
+		System_Notify(SystemNotification::ROTATE_UPDATED);
+	}
+}
+
+void PSPCrashed() { PointFailed(); }
+bool PSPFromPoint() { return g_pspFromPoint; }
+void PSPRestartFresh() {
+	g_Config.iAutoLoadSaveState = (int)AutoLoadSaveState::OFF;
+	g_pspFromPoint = false;
+	System_PostUIMessage(UIMessage::REQUEST_GAME_RESET, "confirm");
+}
+
+// Los trucos y las texturas de un juego de PSP. PPSSPP lee los trucos de un .ini con el código del juego.
+static void ApplyPSPMods(const std::string &gameId, const Path &game, const std::string &code) {
+	const std::string state = GetState();
+	json::JsonReader reader(state.data(), state.size());
+	const Mods mods = reader.ok() ? ModsOf(reader.root(), gameId, game) : Mods();
+	g_Config.bReplaceTextures = mods.textures;
+	g_Config.bEnableCheats = !mods.cheats.empty();
+	if (mods.cheats.empty() || code.empty()) {
+		return;
+	}
+	std::string text = "_S " + (code.size() == 9 ? code.substr(0, 4) + "-" + code.substr(4) : code) + "\n_G Nexus Emu\n";
+	for (size_t i = 0; i < mods.cheats.size(); i++) {
+		text += "_C1 " + SanitizeString(mods.cheatNames[i], StringRestriction::NoLineBreaksOrSpecials, 0, 60) + "\n";
+		// Vale lo que se copie de internet: con _L o sin él, y con los nombres por medio.
+		std::vector<std::string> lines;
+		SplitString(ReplaceAll(mods.cheats[i], "\r", "\n"), '\n', lines);
+		for (const std::string &line : lines) {
+			unsigned a, b;
+			const size_t at = line.find("0x");
+			if (at != std::string::npos && line.compare(0, 2, "_C") && sscanf(line.c_str() + at, "0x%x 0x%x", &a, &b) == 2) {
+				text += StringFromFormat("_L 0x%08X 0x%08X\n", a, b);
+			}
+		}
+	}
+	const Path folder = GetSysDirectory(DIRECTORY_CHEATS);
+	File::CreateFullPath(folder);
+	File::WriteStringToFile(true, text, folder / (code + ".ini"));
+}
+
+CoreSettings RefreshCoreSettings(const CoreSettings &old) {
+	const size_t tab = old.pointKey.find('\t');
+	const std::string profile = old.pointKey.substr(0, tab), gameId = tab == std::string::npos ? "" : old.pointKey.substr(tab + 1);
+	Path path;
+	const char *console = nullptr;
+	if (!GamePath(gameId, &path) || !(console = ConsoleOfGame(path))) {
+		return old;
+	}
+	CoreSettings settings = CoreSettingsFor(old.system, console, path, profile, gameId);
+	settings.pointKey = old.pointKey;
+	settings.patches = old.patches;
+	settings.point = old.point;
+	for (int i = 0; i < POINTS; i++) {
+		settings.points[i] = old.points[i];
+	}
+	const std::string state = GetState();
+	json::JsonReader reader(state.data(), state.size());
+	if (reader.ok()) {
+		settings.cheats = ModsOf(reader.root(), gameId, path).cheats;
+	}
+	ApplyRemap(profile, console);
+	return settings;
+}
+
+PauseInfo PSPPauseInfo() {
+	PauseInfo info;
+	info.console = "psp";
+	info.gameId = g_pspGame;
+	info.profile = g_pspProfile;
+	Path path;
+	if (GamePath(g_pspGame, &path)) {
+		const std::string code = InfoOf(path, GameInfoFlags::PARAM_SFO)->id;
+		const std::string prefix = SaveState::GetGamePrefix(g_paramSFO);
+		for (const Point &point : PointsOf(g_pspProfile, path, code, nullptr, "")) {
+			info.points.push_back({ point.time, point.number, SaveState::GenerateSaveSlotPath(prefix, point.number, SaveState::SCREENSHOT_EXTENSION) });
+		}
+	}
+	return info;
+}
+
+void PSPSettingsChanged() {
+	Path path;
+	if (!GamePath(g_pspGame, &path)) {
+		return;
+	}
+	ApplySettings(g_pspProfile, g_pspGame);
+	ApplyRemap(g_pspProfile, "psp");
+	ApplyPSPMods(g_pspGame, path, InfoOf(path, GameInfoFlags::PARAM_SFO)->id);
+	g_Config.bReloadCheats = true;
+	System_PostUIMessage(UIMessage::GPU_RENDER_RESIZED);
+	System_PostUIMessage(UIMessage::GPU_CONFIG_CHANGED);
+}
+
+void Boot(const std::string &gameId, const std::string &profile, int point) {
+	RunOnUI([gameId, profile, point] {
 		Path path;
 		if (!ValidProfile(profile) || !GamePath(gameId, &path)) {
 			ERROR_LOG(Log::System, "Nexus: no se puede abrir '%s'", gameId.c_str());
@@ -1021,16 +1511,41 @@ void Boot(const std::string &gameId, const std::string &profile, bool fresh) {
 		const char *console = ConsoleOfGame(path);
 		ApplyRemap(profile, console && FindSystem(console) ? console : "psp");
 		if (const System *system = console ? FindSystem(console) : nullptr) {
-			CoreSettings settings = CoreSettingsFor(system, console, path, profile);
-			settings.fresh = fresh;
+			CoreSettings settings = CoreSettingsFor(system, console, path, profile, gameId);
+			settings.point = point;
+			settings.pointKey = profile + "\t" + gameId;
+			std::string tag;
+			const std::string state = GetState();
+			json::JsonReader reader(state.data(), state.size());
+			if (reader.ok()) {
+				Mods mods = ModsOf(reader.root(), gameId, path);
+				settings.patches = equals(console, "ps1") ? std::vector<Path>() : mods.patches;
+				settings.cheats = mods.cheats;
+				tag = mods.tag;
+			}
+			for (int i = 0; i < POINTS; i++) {
+				settings.points[i] = PointPath(profile, system, path, tag, i);
+			}
 			g_openCore = [settings](ScreenManager *manager) { manager->push(CreateCoreScreen(settings)); };
 			return;
 		}
 		ReportPlaying("psp: " + path.GetFilename());
-		ApplySettings(profile);
-		if (fresh) {
-			g_Config.iAutoLoadSaveState = (int)AutoLoadSaveState::OFF;
+		ApplySettings(profile, gameId);
+		// 3 y siguientes: ese hueco en concreto.
+		g_Config.iAutoLoadSaveState = point < 0 ? (int)AutoLoadSaveState::OFF : point + 3;
+		g_pspGame = gameId;
+		g_pspProfile = profile;
+		const std::string code = InfoOf(path, GameInfoFlags::PARAM_SFO)->id;
+		g_pspFromPoint = false;
+		if (point >= 0) {
+			for (const Point &one : PointsOf(profile, path, code, nullptr, "")) {
+				if (one.number == point) {
+					g_pspFromPoint = true;
+					PointLoaded(PointKey(profile, gameId, one.time));
+				}
+			}
 		}
+		ApplyPSPMods(gameId, path, code);
 		System_PostUIMessage(UIMessage::REQUEST_GAME_BOOT, path.ToString());
 	});
 }

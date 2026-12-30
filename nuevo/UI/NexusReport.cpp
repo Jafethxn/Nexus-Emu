@@ -21,6 +21,10 @@ namespace Nexus {
 
 // Todo en memoria fija: dentro de una señal no se puede reservar ni usar std::string.
 static char g_file[1024];
+static Path g_pointFile, g_badFile;
+static std::string g_point;
+static time_t g_pointTime;
+static constexpr int POINT_MINUTES = 10;
 static char g_marker[1024];
 static char g_game[256];
 static constexpr int LINES = 16;
@@ -99,6 +103,15 @@ static void OnSignal(int sig, siginfo_t *info, void *context) {
 void ReportInit(const Path &folder) {
 	snprintf(g_file, sizeof(g_file), "%s", (folder / "Informe.txt").c_str());
 	snprintf(g_marker, sizeof(g_marker), "%s", (folder / ".jugando").c_str());
+	g_pointFile = folder / ".punto";
+	g_badFile = folder / "Puntos malos.txt";
+	// Con .jugando, a la app la cerró el iPhone o el jugador. Sin él, se cerró por un fallo, y ese punto es sospechoso.
+	if (File::ReadTextFileToString(g_pointFile, &g_point) && !g_point.empty() && access(g_marker, F_OK) != 0) {
+		g_pointTime = time(nullptr);
+		PointFailed();
+	}
+	g_point.clear();
+	File::Delete(g_pointFile, true);
 	std::string last;
 	if (File::ReadTextFileToString(Path(std::string(g_marker)), &last)) {
 		File::WriteStringToFile(true, "Nexus Emu se cerro en medio de un juego y no fue por un fallo del programa.\nSuele ser el iPhone, por memoria, o que se cerro la app a mano.\n" + last, Path(std::string(g_file)));
@@ -129,6 +142,10 @@ void ReportPlaying(const std::string &game) {
 	g_minutes = -1;
 	if (game.empty()) {
 		unlink(g_marker);
+		if (!g_point.empty()) {
+			g_point.clear();
+			File::Delete(g_pointFile, true);
+		}
 	} else {
 		ReportTick();
 	}
@@ -140,6 +157,10 @@ void ReportTick() {
 	}
 	const time_t now = time(nullptr);
 	const int minutes = (int)((now - g_startTime) / 60);
+	if (!g_point.empty() && now - g_pointTime > POINT_MINUTES * 60) {
+		g_point.clear();  // Lleva un rato jugando bien.
+		File::Delete(g_pointFile, true);
+	}
 	if (minutes > g_minutes && minutes <= 60) {
 		g_minutes = minutes;
 		g_trail += "Minuto " + std::to_string(minutes) + ": " + std::to_string(MemoryMB()) + " MB\n";
@@ -153,6 +174,31 @@ void ReportTick() {
 void ReportLog(const char *line) {
 	const unsigned at = g_nextLine++;
 	snprintf(g_lines[at % LINES], sizeof(g_lines[0]), "%s", line);
+}
+
+void PointLoaded(const std::string &key) {
+	g_point = key;
+	g_pointTime = time(nullptr);
+	File::WriteStringToFile(true, key, g_pointFile);
+}
+
+void PointFailed() {
+	if (g_point.empty() || time(nullptr) - g_pointTime > POINT_MINUTES * 60) {
+		return;
+	}
+	std::string all;
+	File::ReadTextFileToString(g_badFile, &all);
+	if (all.size() > 20000) {
+		all.clear();
+	}
+	File::WriteStringToFile(true, all + g_point + "\n", g_badFile);
+	g_point.clear();
+	File::Delete(g_pointFile, true);
+}
+
+bool PointIsBad(const std::string &key) {
+	std::string all;
+	return File::ReadTextFileToString(g_badFile, &all) && ("\n" + all).find("\n" + key + "\n") != std::string::npos;
 }
 
 std::string ReportText() {
