@@ -38,6 +38,7 @@
 #include "Core/System.h"
 #include "UI/NexusBridge.h"
 #include "UI/NexusCore.h"
+#include "UI/NexusPad.h"
 #include "UI/NexusReport.h"
 
 #include "ext/nexus/libretro.h"
@@ -274,6 +275,14 @@ private:
 		return false;  // El resto, como venga de serie.
 	}
 
+	static bool OnRumble(unsigned port, enum retro_rumble_effect effect, uint16_t strength) {
+		if (port == 0) {
+			self_->motors_[effect == RETRO_RUMBLE_STRONG ? 0 : 1] = strength / 65535.0f;
+			Rumble(std::max(self_->motors_[0], self_->motors_[1] * 0.6f));
+		}
+		return true;
+	}
+
 	static bool Environment(unsigned command, void *data) {
 		switch (command) {
 		case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
@@ -307,6 +316,9 @@ private:
 		case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
 			self_->rate_ = ((const retro_system_av_info *)data)->timing.fps;
 			self_->soundRate_ = ((const retro_system_av_info *)data)->timing.sample_rate;
+			return true;
+		case RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE:
+			((retro_rumble_interface *)data)->set_rumble_state = &OnRumble;
 			return true;
 		case RETRO_ENVIRONMENT_SET_GEOMETRY:
 			return true;
@@ -518,7 +530,7 @@ private:
 		soundRate_ = av.timing.sample_rate;
 		System_AudioPushSamples(nullptr, 0, 0.0f);
 
-		bool resume = settings_.resume && File::Exists(settings_.saveState);
+		bool resume = settings_.resume && !settings_.fresh && File::Exists(settings_.saveState);
 		double next = time_now_d(), second = next;
 		int count = 0, total = 0;
 		bool waiting = false;
@@ -530,6 +542,7 @@ private:
 			if (paused || time_now_d() - lastSeen > 0.5) {
 				if (!waiting) {
 					waiting = true;
+					Rumble(0.0f);
 					SaveCard();  // Por si iOS cierra la app mientras está detrás.
 				}
 				std::this_thread::sleep_for(std::chrono::milliseconds(8));
@@ -579,6 +592,7 @@ private:
 		}
 		SaveCard();
 		LogLine(RETRO_LOG_INFO, "fin, %d fotogramas, sonido hasta %d\n", total, peak_);
+		Rumble(0.0f);
 		api_->retro_unload_game();
 		api_->retro_deinit();
 		System_AudioPushSamples(nullptr, 0, 0.0f);
@@ -598,6 +612,7 @@ private:
 	retro_disk_control_callback disk_{};
 	double rate_ = 60.0;
 	int peak_ = 0;
+	float motors_[2]{};
 	const Api *api_ = nullptr;
 	retro_pixel_format format_ = RETRO_PIXEL_FORMAT_0RGB1555;
 	static constexpr int SOUND_BLOCK = 512;
@@ -706,7 +721,6 @@ public:
 		}
 		if (down) {
 			pad_ |= bit;
-			usingPad_ = key.deviceId >= DEVICE_ID_PAD_0 && key.deviceId <= DEVICE_ID_PAD_9;
 		} else if (up) {
 			pad_ &= ~bit;
 		}
@@ -728,9 +742,6 @@ public:
 		case JOYSTICK_AXIS_RTRIGGER: SetPad(RETRO_DEVICE_ID_JOYPAD_R2, value > 0.35f); break;
 		default: return;
 		}
-		if (std::fabs(value) > 0.5f) {
-			usingPad_ = true;
-		}
 		Send();
 	}
 
@@ -750,7 +761,6 @@ public:
 		}
 		Finger &finger = fingers_[touch.id];
 		if (touch.flags & TouchInputFlags::DOWN) {
-			usingPad_ = false;
 			finger.button = Hit(touch.x, touch.y);
 			if (settings_.system->twoScreens && !OnButton(touch.x, touch.y) && lower_.Contains(touch.x, touch.y)) {
 				finger.button = STYLUS;
@@ -826,12 +836,14 @@ protected:
 			dc.Flush();
 			return;
 		}
-		if (!usingPad_) {
+		if (PadInUse()) {
+			DrawPad(dc, screen);
+		} else {
 			DrawTouch(dc);
 		}
 		const FontStyle &font = dc.GetTheme().uiFont;
 		if (settings_.showFps) {
-			dc.DrawTextShadow(font, std::to_string(core_.fps) + " FPS", screen.x + screen.w * 0.30f, screen.y + 8.0f, 0xFFFFFFFF);
+			dc.DrawTextShadow(font, std::to_string(core_.fps) + " FPS", screen.x + screen.w * 0.24f, screen.y + 8.0f, 0xFFFFFFFF);
 		}
 		if (time_now_d() < noticeUntil_) {
 			dc.DrawTextShadow(font, notice_, screen.centerX(), screen.y2() - 40.0f, 0xFFFFFFFF, ALIGN_CENTER);
@@ -954,7 +966,6 @@ private:
 		}
 		TouchEdited(edit);
 		editing_ = false;
-		usingPad_ = false;
 		SetMenu(false);
 	}
 
@@ -1067,6 +1078,13 @@ private:
 			default:
 				break;
 			}
+		}
+		if (!Has(TB_LEFT)) {
+			// En las consolas sin palanca, la del mando hace de cruceta.
+			if (sticks[0][0] < -0.5f) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_LEFT);
+			if (sticks[0][0] > 0.5f) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_RIGHT);
+			if (sticks[0][1] < -0.5f) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_UP);
+			if (sticks[0][1] > 0.5f) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_DOWN);
 		}
 		if (menu_) {
 			buttons = 0;
@@ -1266,7 +1284,6 @@ private:
 	bool dragging_ = false;
 	float grabX_ = 0.0f, grabY_ = 0.0f;
 	int finger_ = 0;
-	bool usingPad_ = false;
 	std::string notice_;
 	double noticeUntil_ = 0.0;
 

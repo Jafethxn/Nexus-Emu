@@ -38,7 +38,8 @@ bool ReadArt(const std::string &gameId, std::string *png);
 // Mueve el archivo a la carpeta Juegos. Devuelve el error, o vacío si fue bien.
 std::string ImportFile(const Path &file);
 
-void Boot(const std::string &gameId, const std::string &profile);
+// fresh: desde el principio, sin cargar el último punto.
+void Boot(const std::string &gameId, const std::string &profile, bool fresh = false);
 bool DeleteSaves(const std::string &gameId, const std::string &profile);
 bool DeleteGame(const std::string &gameId);
 

@@ -3,12 +3,14 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const NATIVE=!!window.webkit?.messageHandlers?.nexus;   // dentro de la app, no en la vista previa
 const host=m=>{try{webkit.messageHandlers.nexus.postMessage(m);return true}catch{return false}};   // puente con la app de iPhone
 /* ---------- Datos guardados ---------- */
-const LOOK={h:140,s:56,k:72,veil:45,refl:true,grid:false,tint:false};
-const mk=(id,name,c)=>({id,name,c,fav:[],cols:{},saves:{},look:{...LOOK}});
+const LOOK={h:90,s:17,k:70,veil:45,refl:true,grid:false,tint:false};
+const mk=(id,name,c)=>({id,name,c,fav:[],cols:{},saves:{},look:{...LOOK},touch:{},map:{}});
 let S={cur:'p1',intro:true,snd:true,uiv:60,
- pr:[Object.assign(mk('p1','Jugador 1','#a9d18e'),{fav:['faro','turbo','tinta','pulso','deriva','isla'],cols:{'Para viajes':['tinta','ultima','mono'],'Con amigos':['turbo','pulso']},saves:{faro:'Guardado hace 2 horas',turbo:'Guardado ayer',pulso:'Guardado el domingo'}}),mk('p2','Invitado','#8fb8de')],
- pad:'ps5',map:{},vib:true,vibp:80,touch:{},g:{res:'2x',fil:'Suave',asp:'Original',fps:false,skip:false,smooth:true},sys:{caps:true,auto:true,resume:true,awake:true},a:{vol:100,mute:false},n:{on:false,nick:'Jugador'}};
-try{const o=JSON.parse(localStorage.nexus1);if(o&&o.pr)S={...S,...o}}catch{}
+ pr:[Object.assign(mk('p1','Jugador 1','#a9d18e'),{fav:['faro','turbo','tinta','pulso','deriva','isla'],cols:{'Para viajes':['tinta','ultima','mono'],'Con amigos':['turbo','pulso']},saves:{faro:'Guardado hace 2 horas',turbo:'Guardado ayer',pulso:'Guardado el domingo'}})],
+ pad:'ps5',padv:true,vib:true,vibp:80,g:{res:'2x',fil:'Suave',asp:'Original',fps:false,skip:false,smooth:true},sys:{caps:true,auto:true,resume:true,awake:true},a:{vol:100,mute:false},n:{on:false,nick:'Jugador'}};
+// Antes los botones eran los mismos para todos los perfiles. Cada uno empieza con una copia de aquello.
+const norm=()=>{const c=o=>JSON.parse(JSON.stringify(o));for(const p of S.pr){p.touch??=c(S.touch||{});p.map??=S.map&&Object.keys(S.map).length?Object.fromEntries(['psp','vita','ps1','nes','snes','gb','gba','nds'].map(k=>[k,c(S.map)])):{}}delete S.touch;delete S.map};
+try{const o=JSON.parse(localStorage.nexus1);if(o&&o.pr)S={...S,...o}}catch{}norm();
 let saveT;const save=()=>{clearTimeout(saveT);saveT=setTimeout(()=>{const j=JSON.stringify(S);try{localStorage.nexus1=j}catch{}host({t:'state',data:j})},150)};
 const me=()=>S.pr.find(p=>p.id===S.cur)||S.pr[0];
 /* Fotos, GIF y videos: IndexedDB, y en memoria si no está disponible */
@@ -28,7 +30,15 @@ let ac;const tone=(f,t=0,d=.08,v=.05,type='sine')=>{if(!S.snd)return;try{ac??=ne
 // La canción del menú, una por perfil. En el iPhone el volumen de <audio> no se puede tocar, así que pasa por WebAudio.
 let song,songGain,songOn=true,songKey='';
 const songVol=()=>(me().look.mv??50)/100;
+// La de serie es original de Nexus Emu. Se repite de 1 a 65 s, donde encaja consigo misma, sin corte. Al jugar se suelta su memoria.
+let amb=null,ambGain,ambWant=false,ambBusy=false;
+const ramp=(g,v,d)=>{const t=ac.currentTime;g.gain.cancelScheduledValues(t);g.gain.setValueAtTime(g.gain.value,t);g.gain.linearRampToValueAtTime(v,t+d)};
+const ambOff=()=>{ambWant=false;if(!amb)return;ramp(ambGain,0,.4);amb.stop(ac.currentTime+.5);amb=null};
+const ambOn=async()=>{ambWant=true;try{ac??=new (window.AudioContext||webkitAudioContext)();if(ac.state==='suspended')ac.resume();if(amb)return ramp(ambGain,songVol(),.4);if(ambBusy)return;ambBusy=true;
+ const buf=await ac.decodeAudioData(await(await fetch('ambiente.m4a')).arrayBuffer());
+ if(ambWant){amb=ac.createBufferSource();amb.buffer=buf;amb.loop=true;amb.loopStart=1;amb.loopEnd=65;ambGain=ac.createGain();ambGain.gain.value=0;amb.connect(ambGain).connect(ac.destination);amb.start(0,1);ramp(ambGain,songVol(),2.5)}}catch{}ambBusy=false};
 const music=()=>{const m=urls['mus:'+S.cur],want=m&&songOn&&!document.hidden&&$('#intro').hidden&&songVol()>0;
+ const base=!m&&me().look.amb!==false&&songOn&&!document.hidden&&$('#intro').hidden&&songVol()>0;base?ambOn():ambOff();
  if(!want){song?.pause();if(!m&&song){song.removeAttribute('src');songKey=''}return}
  if(!song){song=new Audio();song.loop=true;song.onerror=()=>{if(songKey)toast('Esa canción no se puede abrir. Prueba con un .mp3 o un .m4a')};
   try{ac??=new (window.AudioContext||webkitAudioContext)();songGain=ac.createGain();ac.createMediaElementSource(song).connect(songGain).connect(ac.destination)}catch{songGain=null}}
@@ -36,7 +46,7 @@ const music=()=>{const m=urls['mus:'+S.cur],want=m&&songOn&&!document.hidden&&$(
  if(ac?.state==='suspended')ac.resume();
  if(songGain){const t=ac.currentTime;songGain.gain.cancelScheduledValues(t);songGain.gain.setValueAtTime(songGain.gain.value,t);songGain.gain.linearRampToValueAtTime(songVol(),t+.4)}else song.volume=songVol();
  if(song.paused)song.play().catch(()=>{})};
-document.addEventListener('visibilitychange',music);document.addEventListener('pointerdown',()=>{if(song?.paused||ac?.state==='suspended'||!song)music()});
+document.addEventListener('visibilitychange',music);document.addEventListener('pointerdown',()=>{if(ac?.state==='suspended'||(song?song.paused:!amb))music()});
 new MutationObserver(music).observe($('#intro'),{attributes:true,attributeFilter:['hidden']});
 const tick=()=>tone(620,0,.05,.025),okS=()=>{tone(520);tone(780,.07,.12)},chime=()=>[[196,.3,1.6],[293.7,.7,1.5],[392,1.1,1.4],[587.3,1.5,1.5],[784,1.75,1.6]].forEach(([f,t,d])=>tone(f,t,d,.05,'triangle'));
 let toastT;const toast=(m,ms=Math.max(2600,m.length*70))=>{const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toastT);if(ms<1e6)toastT=setTimeout(()=>t.classList.remove('on'),ms)};
@@ -98,14 +108,15 @@ new ResizeObserver(()=>{if(list.length&&$('#set').hidden)go(sel,true)}).observe(
 const info=()=>{const g=list[sel],p=me();if(!g){$('#info').innerHTML='';return}const f=p.fav.includes(g.id);
  $('#info').innerHTML=`<div class="th" style="background-image:${thumb(g)}"></div><div class="tx"><h1>${esc(g.t)}</h1><p>${[CON[g.c].n,g.code,g.gb,p.saves[g.id]||'Sin partidas de '+p.name].filter(Boolean).map(esc).join(' · ')}</p></div><div class="acts"><button class="pill go" data-a="play">${I('play')}Jugar</button><button class="pill" data-a="menu" aria-label="Menú del juego">${I('menu')}<span>Menú</span></button><button class="pill ${f?'on':''}" data-a="fav" aria-pressed="${f}" aria-label="Favorito">${I('star')}<span>Favorito</span></button></div>`};
 const fav=()=>{const g=list[sel],p=me();if(!g)return;const i=p.fav.indexOf(g.id);i<0?p.fav.push(g.id):p.fav.splice(i,1);toast(i<0?'Añadido a favoritos':'Quitado de favoritos');save();tab==='fav'?fill(true):info()};
-const play=()=>{const g=list[sel];if(!g)return;if(NATIVE&&!ENG.includes(g.c))return g.c==='vita'?vita():toast('Esta versión aún no tiene esa consola');okS();if(host({t:'play',id:g.id,profile:S.cur}))return;const l=$('#launch');$('#lcover').innerHTML=`<span class="cov">${cover(g)}</span>`;l.children[1].textContent=g.t;l.children[2].textContent=`En la app, aquí arranca el juego con ${CON[g.c].m} y las partidas de ${me().name}.`;l.hidden=false;l.lastElementChild.focus({preventScroll:true})};
+const play=fresh=>{const g=list[sel];if(!g)return;if(NATIVE&&!ENG.includes(g.c))return g.c==='vita'?vita():toast('Esta versión aún no tiene esa consola');if(fresh===undefined&&S.sys.resume!==false&&cont[S.cur]?.[g.id])return open(g.t,`<button class="item" data-start="0">${I('play')}<span>Seguir donde lo dejaste<small>${esc(me().saves[g.id]||'')}</small></span></button><button class="item" data-start="1">${I('back')}<span>Empezar desde el principio<small>Lo que guardaste dentro del juego no se borra</small></span></button>`);
+ okS();if(host({t:'play',id:g.id,profile:S.cur,fresh:!!fresh}))return;const l=$('#launch');$('#lcover').innerHTML=`<span class="cov">${cover(g)}</span>`;l.children[1].textContent=g.t;l.children[2].textContent=`En la app, aquí arranca el juego con ${CON[g.c].m} y las partidas de ${me().name}.`;l.hidden=false;l.lastElementChild.focus({preventScroll:true})};
 $('#launch button').onclick=()=>$('#launch').hidden=true;
-const open=(t,h)=>{$('#dlg h2').textContent=t;$('#dbody').innerHTML=h;if(!$('#dlg').open)$('#dlg').showModal()},close=()=>$('#dlg').close();
+const open=(t,h)=>{$('#dlg h2').textContent=t;$('#dbody').innerHTML=h;if(!$('#dlg').open){$('#dlg').showModal();document.activeElement?.blur()}},close=()=>$('#dlg').close();
 $('#dlg .ico').innerHTML=I('x');$('#find').innerHTML=I('find');
 $('#dlg').addEventListener('click',e=>{if(e.target===e.currentTarget)close()});
 const item=(a,i,t,s='')=>`<button class="item" data-a="${a}">${I(i)}<span>${t}${s?`<small>${s}</small>`:''}</span></button>`;
 const gameMenu=()=>{const g=list[sel];if(!g)return;const p=me();open(g.t,item('cover','img','Cambiar portada','Foto, GIF o video')+(urls['cv:'+g.id]?item('uncover','bin','Quitar mi portada'):'')+Object.keys(p.cols).map(k=>`<button class="item" data-incol="${esc(k)}">${I(p.cols[k].includes(g.id)?'ok':'plus')}<span>${p.cols[k].includes(g.id)?'Quitar de':'Añadir a'} ${esc(k)}</span></button>`).join('')+item('newcol','col','Nueva colección')+(NATIVE?item('delgame','bin','Borrar el juego','Tus partidas se quedan guardadas'):'')+item('gset','mon','Ajustes de gráficos'))};
-const profiles=()=>open('¿Quién juega?',S.pr.map(p=>`<button class="item" data-pr="${p.id}">${av(p,40)}<span>${esc(p.name)}<small>${Object.keys(p.saves).length||'Sin'} partidas${p.id===S.cur?' · En uso':''}</small></span>${p.id===S.cur?I('ok'):''}</button>`).join('')+item('newpr','plus','Nuevo perfil','Con sus propias partidas')+item('editpr','user','Editar mi perfil'));
+const profiles=()=>open('¿Quién juega?',S.pr.map(p=>`<button class="item" data-pr="${p.id}">${av(p,40)}<span>${esc(p.name)}<small>${(n=>n?n+(n>1?' partidas':' partida'):'Sin partidas')(Object.keys(p.saves).length)}${p.id===S.cur?' · En uso':''}</small></span>${p.id===S.cur?I('ok'):''}</button>`).join('')+item('newpr','plus','Nuevo perfil','Con sus propias partidas')+item('editpr','user','Editar mi perfil'));
 const ask=(t,v,cb)=>{open(t,`<div style="display:grid;gap:12px;padding-top:10px"><input type="text" id="askv" maxlength="24" value="${esc(v)}" aria-label="${esc(t)}"><button class="pill go" id="asko">Guardar</button></div>`);const f=()=>{const x=$('#askv').value.trim();if(!x)return toast('Escribe un nombre');close();cb(x)};$('#asko').onclick=f;$('#askv').onkeydown=e=>{e.stopPropagation();if(e.key==='Enter')f()};$('#askv').focus()};
 const newCol=()=>ask('Nueva colección','',n=>{const p=me();if(p.cols[n])return toast('Ya existe');p.cols[n]=[];if(tab!=='col'&&list[sel])p.cols[n].push(list[sel].id);else col=n;save();fill(true);toast('Colección creada')});
 const ENG=['psp','ps1',...NIN];   // motores que ya incluye la app
@@ -121,21 +132,24 @@ const setTab=k=>{if(k==='set')return openSet();$('#set').hidden=true;$('#home').
 const swap=id=>{S.cur=id;save();music();look();drawTabs();fill();okS();toast('Hola, '+me().name)};
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
  if(d.tab){tick();setTab(d.tab)}else if(d.i!==undefined){+d.i===sel?play():go(+d.i)}
- else if(d.col){col=d.col;fill()}else if(d.nin!==undefined){nin=d.nin;fill()}else if('newcol' in d)newCol();else if('vita' in d)vita();else if('add' in d)addGame();
+ else if(d.col){col=d.col;fill()}else if(d.nin!==undefined){nin=d.nin;fill()}else if(d.start){close();play(d.start==='1')}else if('newcol' in d)newCol();else if('vita' in d)vita();else if('add' in d)addGame();
  else if(d.pr){close();if(d.pr!==S.cur)swap(d.pr)}
  else if(d.goto){close();const g=games.find(g=>g.id===d.goto);nin='';setTab(tabOf(g.c));go(list.indexOf(g),true)}
  else if(d.incol){const a=me().cols[d.incol],id=list[sel].id,i=a.indexOf(id);i<0?a.push(id):a.splice(i,1);save();if(tab==='col'){close();fill(true)}else gameMenu()}
- else if(b.closest('#info,#dlg'))({play,menu:gameMenu,fav,newcol:newCol,delgame(){const g=list[sel];sure('¿Borrar '+esc(g.t)+'?','Se borra el archivo del juego de este iPhone. No se puede deshacer.',()=>host({t:'delgame',id:g.id}))},gset(){close();openSet('gra')},
+ else if(b.closest('#info,#dlg'))({play:()=>play(),menu:gameMenu,fav,newcol:newCol,delgame(){const g=list[sel];sure('¿Borrar '+esc(g.t)+'?','Se borra el archivo del juego de este iPhone. No se puede deshacer.',()=>host({t:'delgame',id:g.id}))},gset(){close();openSet('gra')},
   cover(){const g=list[sel];pick('image/*,video/*',async f=>{await put('cv:'+g.id,f);close();fill(true)})},async uncover(){await del('cv:'+list[sel].id);close();fill(true)},
   newpr(){ask('Nuevo perfil','',n=>{const p=mk('p'+Date.now(),n,['#f2b880','#d79ad0','#8fd6d1','#e58f8f','#c9c46b'][S.pr.length%5]);S.pr.push(p);swap(p.id)})},editpr(){close();openSet('per','perfil')}}[d.a]||(()=>{}))()});
 $('#me').onclick=profiles;$('#find').onclick=search;$('#add').onclick=addGame;$('#add').innerHTML=I('plus');$('#brand').onclick=()=>runIntro();
+// Nada de ampliar la pantalla con dos dedos ni con dos toques.
+for(const t of['gesturestart','gesturechange','dblclick'])document.addEventListener(t,e=>e.preventDefault(),{passive:false});
+document.addEventListener('touchmove',e=>{if(e.touches.length>1&&!e.target.closest('.tb'))e.preventDefault()},{passive:false});
 /* ---------- Hora y batería ---------- */
 const clock=()=>{const d=new Date(),h=d.getHours();$('#clock').textContent=(S.sys.h24?String(h).padStart(2,'0'):h%12||12)+':'+String(d.getMinutes()).padStart(2,'0')};clock();setInterval(clock,5000);
 const bat=v=>$('#bat').innerHTML=v==null?'':`<i style="--p:${v}%"></i>${v}%`;
 navigator.getBattery?.().then(b=>{const f=()=>bat(Math.round(b.level*100));f();b.onlevelchange=f}).catch(()=>{});
-let files=[],crash='',fresh=null;   // tras importar: el error, o '' si fue bien
-window.Nexus={setBattery:bat,busy:m=>toast(m,1e9),touch(j){const o=JSON.parse(j),t=S.touch[o.c]??={size:100,op:75,pos:{}};t.pos=o.pos;save();if(!$('#set').hidden)drawSet()},imported:e=>{fresh=e},setState(j){try{const o=JSON.parse(j);if(o.pr?.length)S={...S,...o,sys:{caps:true,...o.sys}};clock();look();drawTabs();fill()}catch{}},
- setLibrary(j){const o=JSON.parse(j),old=new Set(games.map(g=>g.id));files=o.files||[];crash=o.crash||'';games=o.games.map(g=>({...g,gb:size(g.bytes),icon:g.pic?'icono/'+encodeURIComponent(g.id):'',art:'fondo/'+encodeURIComponent(g.id)})).sort((a,b)=>a.t.localeCompare(b.t,'es'));for(const p of S.pr)p.saves=Object.fromEntries(Object.entries(o.saves[p.id]||{}).map(([k,t])=>[k,ago(t)]));const no=!me().fav.some(f=>games.some(g=>g.id===f));if(no&&tab==='fav'&&games.length){tab=tabOf(games[0].c);drawTabs()}fill(true);hints();if(!$('#set').hidden)drawSet();findCaps();
+let cont={},files=[],crash='',fresh=null;   // tras importar: el error, o '' si fue bien
+window.Nexus={setBattery:bat,busy:m=>toast(m,1e9),touch(j){const o=JSON.parse(j),t=me().touch[o.c]??={size:100,op:75,pos:{}};t.pos=o.pos;save();if(!$('#set').hidden)drawSet()},imported:e=>{fresh=e},setState(j){try{const o=JSON.parse(j);if(o.pr?.length)S={...S,...o,sys:{caps:true,...o.sys}};norm();clock();look();drawTabs();fill()}catch{}},
+ setLibrary(j){const o=JSON.parse(j),old=new Set(games.map(g=>g.id));files=o.files||[];crash=o.crash||'';cont=o.cont||{};games=o.games.map(g=>({...g,gb:size(g.bytes),icon:g.pic?'icono/'+encodeURIComponent(g.id):'',art:'fondo/'+encodeURIComponent(g.id)})).sort((a,b)=>a.t.localeCompare(b.t,'es'));for(const p of S.pr)p.saves=Object.fromEntries(Object.entries(o.saves[p.id]||{}).map(([k,t])=>[k,ago(t)]));const no=!me().fav.some(f=>games.some(g=>g.id===f));if(no&&tab==='fav'&&games.length){tab=tabOf(games[0].c);drawTabs()}fill(true);hints();if(!$('#set').hidden)drawSet();findCaps();
   if(fresh!=null){const n=games.filter(g=>!old.has(g.id)),e=fresh;fresh=null;if(n.length){if($('#dlg').open)close();nin='';setTab(tabOf(n[0].c));go(list.findIndex(g=>g.id===n[0].id),true);toast(e||(n.length>1?n.length+' juegos añadidos':'Añadido a '+CON[n[0].c].n))}else toast(e||'No se encontró ningún juego en ese archivo')}},
  visible(v){songOn=v;music();document.querySelectorAll('video').forEach(x=>v?x.play().catch(()=>{}):x.pause());root.classList.toggle('away',!v)},
  start(){boot()}};

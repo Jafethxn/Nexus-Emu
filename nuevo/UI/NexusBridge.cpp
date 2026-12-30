@@ -41,6 +41,7 @@
 #include "UI/GameInfoCache.h"
 #include "UI/NexusBridge.h"
 #include "UI/NexusCore.h"
+#include "UI/NexusPad.h"
 #include "UI/NexusReport.h"
 
 namespace Nexus {
@@ -160,7 +161,7 @@ static void RunTest() {
 				fflush(stdout);
 			}).detach();
 		} else if (part[1] == "boot") {
-			Boot(part[2], part[3]);
+			Boot(part[2], part[3], part.size() > 4);
 		} else if (part[1] == "stop") {
 			System_PostUIMessage(UIMessage::REQUEST_GAME_STOP);
 		} else if (part[1] == "delsave") {
@@ -172,6 +173,17 @@ static void RunTest() {
 			printf("NEXUS dir=%s res=%d vol=%d fps=%d nick=%s dpad=%.2f,%.2f x%.2f op=%d\n", g_Config.memStickDirectory.c_str(), g_Config.iInternalResolution, g_Config.iGameVolume, g_Config.iShowStatusFlags, g_Config.sNickName.c_str(), t.touchDpad.x, t.touchDpad.y, t.touchDpad.scale, g_Config.iTouchButtonOpacity);
 		} else if (part[1] == "key" || part[1] == "unkey") {
 			NativeKey(KeyInput(DEVICE_ID_KEYBOARD, (InputKeyCode)atoi(part[2].c_str()), part[1] == "key" ? KeyInputFlags::DOWN : KeyInputFlags::UP));
+		} else if (part[1] == "pad" || part[1] == "unpad") {
+			if (PadNow().name.empty()) {
+				PadConnected("DualSense");
+			}
+			NativeKey(KeyInput(DEVICE_ID_PAD_0, (InputKeyCode)atoi(part[2].c_str()), part[1] == "pad" ? KeyInputFlags::DOWN : KeyInputFlags::UP));
+		} else if (part[1] == "axis") {
+			AxisInput axis{};
+			axis.deviceId = DEVICE_ID_PAD_0;
+			axis.axisId = (InputAxis)atoi(part[2].c_str());
+			axis.value = (float)atof(part[3].c_str());
+			NativeAxis(&axis, 1);
 		} else if (part[1] == "touch" || part[1] == "untouch") {
 			TouchInput touch{};
 			touch.id = 1;
@@ -266,22 +278,9 @@ void SetState(const std::string &state) {
 	if (!reader.ok()) {
 		return;
 	}
-	// Los botones, en el orden estándar que usa el menú. L2 y R2 son gatillos y no se cambian.
-	static const InputKeyCode codes[16] = {
-		NKCODE_BUTTON_2, NKCODE_BUTTON_3, NKCODE_BUTTON_4, NKCODE_BUTTON_1, NKCODE_BUTTON_L1, NKCODE_BUTTON_R1, NKCODE_UNKNOWN, NKCODE_UNKNOWN,
-		NKCODE_BUTTON_SELECT, NKCODE_BUTTON_START, NKCODE_BUTTON_THUMBL, NKCODE_BUTTON_THUMBR, NKCODE_DPAD_UP, NKCODE_DPAD_DOWN, NKCODE_DPAD_LEFT, NKCODE_DPAD_RIGHT,
-	};
-	std::map<int, InputKeyCode> remap;
-	const json::JsonGet map = reader.root().getDict("map");
-	for (int target = 0; map && target < 16; target++) {
-		const int physical = map.getInt(std::to_string(target).c_str(), -1);
-		if (physical >= 0 && physical < 16 && codes[physical] != NKCODE_UNKNOWN && codes[target] != NKCODE_UNKNOWN) {
-			remap[codes[physical]] = codes[target];
-		}
-	}
+	PadSettings(reader.root().getStringOr("pad", "ps5"), reader.root().getBoolOr("padv", true), reader.root().getBoolOr("vib", true) ? reader.root().getInt("vibp", 80) / 100.0f : 0.0f);
 	{
 		std::lock_guard<std::mutex> guard(g_lock);
-		g_remap = remap;
 		if (g_state == state) {
 			return;
 		}
@@ -328,6 +327,52 @@ void TouchEdited(const TouchEdit &edit) {
 std::string GetState() {
 	std::lock_guard<std::mutex> guard(g_lock);
 	return g_state;
+}
+
+// Lo que el menú guarda para un perfil y una consola: touch (los botones de la pantalla) o map (los del mando).
+// Lo de la raíz es de antes, cuando valía para todos los perfiles.
+static json::JsonGet ProfileConsole(json::JsonReader &reader, const std::string &profile, const char *what, const char *console) {
+	if (const JsonNode *list = reader.root().getArray("pr")) {
+		for (const JsonNode *node : list->value) {
+			if (node->value.getTag() != JSON_OBJECT) {
+				continue;
+			}
+			const json::JsonGet one(node->value);
+			std::string id;
+			if (one.getString("id", &id) && id == profile) {
+				if (const json::JsonGet all = one.getDict(what)) {
+					return all.getDict(console);
+				}
+				break;
+			}
+		}
+	}
+	const json::JsonGet old = reader.root().getDict(what);
+	return !old ? json::JsonGet(JSON_NULL) : !strcmp(what, "map") ? old : old.getDict(console);
+}
+
+// Los botones del mando que ha cambiado este perfil en esta consola.
+static void ApplyRemap(const std::string &profile, const char *console) {
+	const std::string state = GetState();
+	json::JsonReader reader(state.data(), state.size());
+	if (!reader.ok()) {
+		return;
+	}
+	// Los botones, en el orden estándar que usa el menú. L2 y R2 son gatillos y no se cambian.
+	static const InputKeyCode codes[16] = {
+		NKCODE_BUTTON_2, NKCODE_BUTTON_3, NKCODE_BUTTON_4, NKCODE_BUTTON_1, NKCODE_BUTTON_L1, NKCODE_BUTTON_R1, NKCODE_UNKNOWN, NKCODE_UNKNOWN,
+		NKCODE_BUTTON_SELECT, NKCODE_BUTTON_START, NKCODE_BUTTON_THUMBL, NKCODE_BUTTON_THUMBR, NKCODE_DPAD_UP, NKCODE_DPAD_DOWN, NKCODE_DPAD_LEFT, NKCODE_DPAD_RIGHT,
+	};
+	std::map<int, InputKeyCode> remap;
+	const json::JsonGet map = ProfileConsole(reader, profile, "map", console);
+	for (int target = 0; map && target < 16; target++) {
+		const int physical = map.getInt(std::to_string(target).c_str(), -1);
+		if (physical >= 0 && physical < 16 && codes[physical] != NKCODE_UNKNOWN && codes[target] != NKCODE_UNKNOWN) {
+			remap[codes[physical]] = codes[target];
+		}
+	}
+	std::lock_guard<std::mutex> guard(g_lock);
+	g_remap = remap;
 }
 
 void RemapKey(KeyInput *key) {
@@ -460,6 +505,7 @@ static std::vector<File::FileInfo> SavesOf(const std::string &profile, const Pat
 		for (const char *extension : { ".srm", ".sav", ".state" }) {
 			File::FileInfo file;
 			if (File::GetFileInfo(CoreSavePath(profile, system, game, extension), &file) && file.exists) {
+				file.name = CoreSavePath(profile, system, game, extension).GetFilename();
 				saves.push_back(file);
 			}
 		}
@@ -570,6 +616,21 @@ std::string LibraryJSON() {
 			}
 			if (newest) {
 				w.writeFloat(key, (double)newest);
+			}
+		}
+		w.pop();
+	}
+	w.pop();
+	// Los que tienen un punto desde el que seguir.
+	w.pushDict("cont");
+	for (const std::string &profile : ProfileIds()) {
+		w.pushDict(profile);
+		for (const auto &[key, path, code, system] : ids) {
+			for (const auto &save : SavesOf(profile, path, code, system)) {
+				if (endsWith(save.name, system ? ".state" : ".ppst")) {
+					w.writeBool(key, true);
+					break;
+				}
 			}
 		}
 		w.pop();
@@ -885,9 +946,7 @@ static CoreSettings CoreSettingsFor(const System *system, const char *console, c
 		if (const json::JsonGet sys = root.getDict("sys")) {
 			core.resume = sys.getBoolOr("resume", true);
 		}
-		if (const json::JsonGet all = root.getDict("touch")) {
-			touch = all.getDict(console);
-		}
+		touch = ProfileConsole(reader, profile, "touch", console);
 	}
 	if (touch) {
 		core.touchSize = std::clamp(touch.getInt("size", 100), 60, 150) / 100.0f;
@@ -905,7 +964,7 @@ static CoreSettings CoreSettingsFor(const System *system, const char *console, c
 	return core;
 }
 
-static void ApplySettings() {
+static void ApplySettings(const std::string &profile) {
 	const std::string state = GetState();
 	json::JsonReader reader(state.data(), state.size());
 	if (!reader.ok()) {
@@ -941,12 +1000,11 @@ static void ApplySettings() {
 		g_Config.bEnableWlan = n.getBoolOr("on", false);
 		g_Config.sNickName = n.getStringOr("nick", "Jugador");
 	}
-	const json::JsonGet touch = root.getDict("touch");
-	ApplyTouch(touch ? touch.getDict("psp") : json::JsonGet(JSON_NULL));
+	ApplyTouch(ProfileConsole(reader, profile, "touch", "psp"));
 }
 
-void Boot(const std::string &gameId, const std::string &profile) {
-	RunOnUI([gameId, profile] {
+void Boot(const std::string &gameId, const std::string &profile, bool fresh) {
+	RunOnUI([gameId, profile, fresh] {
 		Path path;
 		if (!ValidProfile(profile) || !GamePath(gameId, &path)) {
 			ERROR_LOG(Log::System, "Nexus: no se puede abrir '%s'", gameId.c_str());
@@ -959,13 +1017,20 @@ void Boot(const std::string &gameId, const std::string &profile) {
 			g_Config.UpdateIniLocation();
 			ReloadConfigInPlace();
 		}
+		PadStartGame();
 		const char *console = ConsoleOfGame(path);
+		ApplyRemap(profile, console && FindSystem(console) ? console : "psp");
 		if (const System *system = console ? FindSystem(console) : nullptr) {
-			g_openCore = [settings = CoreSettingsFor(system, console, path, profile)](ScreenManager *manager) { manager->push(CreateCoreScreen(settings)); };
+			CoreSettings settings = CoreSettingsFor(system, console, path, profile);
+			settings.fresh = fresh;
+			g_openCore = [settings](ScreenManager *manager) { manager->push(CreateCoreScreen(settings)); };
 			return;
 		}
 		ReportPlaying("psp: " + path.GetFilename());
-		ApplySettings();
+		ApplySettings(profile);
+		if (fresh) {
+			g_Config.iAutoLoadSaveState = (int)AutoLoadSaveState::OFF;
+		}
 		System_PostUIMessage(UIMessage::REQUEST_GAME_BOOT, path.ToString());
 	});
 }

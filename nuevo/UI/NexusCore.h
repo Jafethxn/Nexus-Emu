@@ -36,6 +36,7 @@ struct CoreSettings {
 	int aspect = 0;          // 0 original, 1 estirada, 2 completa.
 	bool showFps = false;
 	bool resume = true;      // Guardar al salir y seguir ahí al volver.
+	bool fresh = false;      // Esta vez, desde el principio.
 	float volume = 1.0f;
 	float touchSize = 1.0f;
 	float touchOpacity = 0.75f;

@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 3eabad0..cdf1583 100644
+index 3eabad0..0853de9 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -966,7 +966,9 @@ elseif(IOS AND NOT LIBRETRO)
@@ -12,16 +12,19 @@ index 3eabad0..cdf1583 100644
  		ios/iOSCoreAudio.mm
  		ios/iOSCoreAudio.h
  		ios/IAPManager.mm
-@@ -993,7 +995,7 @@ elseif(IOS AND NOT LIBRETRO)
+@@ -993,7 +995,10 @@ elseif(IOS AND NOT LIBRETRO)
  	if(NOT TVOS AND EXISTS "${CMAKE_IOS_SDK_ROOT}/System/Library/Frameworks/PhotosUI.framework")
  		list(APPEND targetExtraLibs "-weak_framework PhotosUI")
  	endif()
 -	list(APPEND targetExtraLibs "-framework UniformTypeIdentifiers")
 +	list(APPEND targetExtraLibs "-framework UniformTypeIdentifiers -framework WebKit")
++	if(NOT TVOS)
++		list(APPEND targetExtraLibs "-weak_framework CoreHaptics")
++	endif()
  	if(USE_IAP)
  		# Adding the In-App Purchase capability in Xcode did this. There's no entitlement for it on iOS.
  		list(APPEND targetExtraLibs "-framework StoreKit")
-@@ -1008,6 +1010,7 @@ elseif(IOS AND NOT LIBRETRO)
+@@ -1008,6 +1013,7 @@ elseif(IOS AND NOT LIBRETRO)
  		ios/SceneDelegate.mm
  		ios/ExternalDisplaySceneDelegate.mm
  		ios/ViewController.mm
@@ -29,7 +32,7 @@ index 3eabad0..cdf1583 100644
  		ios/iOSCoreAudio.mm
  		ios/IAPManager.mm
  		ios/main.mm
-@@ -1651,6 +1654,7 @@ if(NOT ANDROID)
+@@ -1651,6 +1657,7 @@ if(NOT ANDROID)
  	file(INSTALL ${NativeAssets} DESTINATION assets)
  	file(INSTALL ${UIImages} DESTINATION assets/ui_images)
  	file(INSTALL assets/flash0 DESTINATION assets)
@@ -37,7 +40,7 @@ index 3eabad0..cdf1583 100644
  endif()
  # packaging and code signing
  if(IOS AND NOT LIBRETRO)
-@@ -1698,10 +1702,10 @@ if(IOS AND NOT LIBRETRO)
+@@ -1698,10 +1705,10 @@ if(IOS AND NOT LIBRETRO)
  		if(IOS_APP_STORE)
  			set(BUNDLE_IDENTIFIER "org.ppsspp.ppsspp-free")
  		else()
@@ -128,10 +131,10 @@ index 7b07a7c..d626d76 100644
  		} else {
  			g_resampler.PushSamples(audio, numSamples, volume);
 diff --git a/UI/CMakeLists.txt b/UI/CMakeLists.txt
-index 2d86374..feefd07 100644
+index 2d86374..9a37a2d 100644
 --- a/UI/CMakeLists.txt
 +++ b/UI/CMakeLists.txt
-@@ -55,6 +55,12 @@ list(APPEND UISource
+@@ -55,6 +55,14 @@ list(APPEND UISource
  	GameInfoCache.cpp
  	IAPScreen.cpp
  	IAPScreen.h
@@ -139,24 +142,68 @@ index 2d86374..feefd07 100644
 +	NexusBridge.cpp
 +	NexusCore.h
 +	NexusCore.cpp
++	NexusPad.h
++	NexusPad.cpp
 +	NexusReport.h
 +	NexusReport.cpp
  	MainScreen.h
  	MainScreen.cpp
  	GameBrowser.h
+diff --git a/UI/EmuScreen.cpp b/UI/EmuScreen.cpp
+index 1f5a4a6..d756e38 100644
+--- a/UI/EmuScreen.cpp
++++ b/UI/EmuScreen.cpp
+@@ -82,6 +82,7 @@ using namespace std::placeholders;
+ 
+ #include "UI/BackgroundAudio.h"
+ #include "UI/GamepadEmu.h"
++#include "UI/NexusPad.h"
+ #include "UI/PauseScreen.h"
+ #include "UI/LoadStateConfirmScreen.h"
+ #include "UI/MainScreen.h"
+@@ -2298,6 +2299,7 @@ void EmuScreen::renderUI() {
+ 	}
+ 
+ 	if (PSP_IsInited()) {
++		Nexus::DrawPad(*ctx, ctx->GetLayoutBounds(ViewLayoutMode::ApplyInsets, UseImmersiveMode()));
+ 		if ((DebugOverlay)g_Config.iDebugOverlay == DebugOverlay::CONTROL) {
+ 			DrawControlMapperOverlay(ctx, ctx->GetLayoutBounds(ViewLayoutMode::ApplyInsets, UseImmersiveMode()), g_controlMapper);
+ 		}
+diff --git a/UI/GamepadEmu.cpp b/UI/GamepadEmu.cpp
+index 7ebba37..100c8ee 100644
+--- a/UI/GamepadEmu.cpp
++++ b/UI/GamepadEmu.cpp
+@@ -33,6 +33,7 @@
+ #include "Core/HLE/sceCtrl.h"
+ #include "Core/ControlMapper.h"
+ #include "UI/GamepadEmu.h"
++#include "UI/NexusPad.h"
+ 
+ const float TOUCH_SCALE_FACTOR = 1.5f;
+ 
+@@ -50,7 +51,7 @@ void GamepadUpdateOpacity(float force) {
+ 		g_gamepadOpacity = force;
+ 		return;
+ 	}
+-	if (coreState == CORE_RUNTIME_ERROR || coreState == CORE_POWERDOWN || coreState == CORE_STEPPING_GE) {
++	if (Nexus::PadInUse() || coreState == CORE_RUNTIME_ERROR || coreState == CORE_POWERDOWN || coreState == CORE_STEPPING_GE) {
+ 		// No need to show the controls.
+ 		g_gamepadOpacity = 0.0f;
+ 		return;
 diff --git a/UI/NativeApp.cpp b/UI/NativeApp.cpp
-index ffdc378..983b198 100644
+index ffdc378..7495075 100644
 --- a/UI/NativeApp.cpp
 +++ b/UI/NativeApp.cpp
-@@ -136,6 +136,7 @@
+@@ -136,6 +136,8 @@
  #include "GPU/GPUCommon.h"
  #include "GPU/Common/PresentationCommon.h"
  #include "UI/ImDebugger/ImDebugger.h"
 +#include "UI/NexusBridge.h"
++#include "UI/NexusPad.h"
  #include "UI/AudioCommon.h"
  #include "UI/Background.h"
  #include "UI/BackgroundAudio.h"
-@@ -826,6 +827,8 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
+@@ -826,6 +828,8 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
  		CreateSysDirectories();
  	}
  
@@ -165,7 +212,7 @@ index ffdc378..983b198 100644
  	// Mount a filesystem
  	g_Config.nandRootDirectory = GetSysDirectory(DIRECTORY_NAND);
  
-@@ -852,6 +855,10 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
+@@ -852,6 +856,10 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
  		skipLogo = true;
  	}
  
@@ -176,7 +223,7 @@ index ffdc378..983b198 100644
  	boot_filename.clear();
  	// No XMB to boot (like from an Android XMB shortcut before installing a firmware), so show where to get one.
  	bool noVSHToBoot = false;
-@@ -1481,6 +1488,7 @@ void NativeFrame(GraphicsContext *graphicsContext) {
+@@ -1481,6 +1489,7 @@ void NativeFrame(GraphicsContext *graphicsContext) {
  	g_draw->BeginFrame(debugFlags);
  
  	g_screenManager->ProcessScreenSwitches();
@@ -184,7 +231,7 @@ index ffdc378..983b198 100644
  
  	// Process queued events.
  	std::vector<QueuedEvent> inputEvents;
-@@ -1650,7 +1658,10 @@ void NativeFrame(GraphicsContext *graphicsContext) {
+@@ -1650,7 +1659,10 @@ void NativeFrame(GraphicsContext *graphicsContext) {
  
  	if (!(renderFlags & ScreenRenderFlags::HANDLED_THROTTLING)) {
  		// TODO: We should ideally mix this with game audio.
@@ -196,7 +243,7 @@ index ffdc378..983b198 100644
  
  		float refreshRate = System_GetPropertyFloat(SYSPROP_DISPLAY_REFRESH_RATE);
  		static double lastTime = 0.0;
-@@ -1765,7 +1776,7 @@ bool NativeIsAtTopLevel() {
+@@ -1765,7 +1777,7 @@ bool NativeIsAtTopLevel() {
  }
  
  void NativeTouch(const TouchInput &touch) {
@@ -205,25 +252,51 @@ index ffdc378..983b198 100644
  		return;
  	}
  
-@@ -1816,7 +1827,13 @@ KeyModifier NativeGetKeyModifiers() {
+@@ -1775,6 +1787,10 @@ void NativeTouch(const TouchInput &touch) {
+ 		return;
+ 	}
+ 
++	if (touch.flags & TouchInputFlags::DOWN) {
++		Nexus::PadTouched();
++	}
++
+ 	QueuedEvent ev{};
+ 	ev.type = QueuedEventType::TOUCH;
+ 	ev.touch = touch;
+@@ -1816,7 +1832,25 @@ KeyModifier NativeGetKeyModifiers() {
  	return g_modifiersPressed;
  }
  
 -bool NativeKey(const KeyInput &key) {
 +bool NativeKey(const KeyInput &originalKey) {
++	const bool padPause = Nexus::PadKey(originalKey);
 +	KeyInput key = originalKey;
 +	Nexus::RemapKey(&key);
 +	// Soltar siempre llega, para que nada se quede pulsado al cambiar de pantalla.
 +	if (Nexus::MenuVisible() && (key.flags & KeyInputFlags::DOWN)) {
 +		return false;
 +	}
++	if (padPause) {
++		// Select + Start abre la pausa, que en el iPhone el botón central es del sistema.
++		for (InputKeyCode code : { NKCODE_BUTTON_SELECT, NKCODE_BUTTON_START }) {
++			NativeKey(KeyInput(DEVICE_ID_PAD_0, code, KeyInputFlags::UP));
++		}
++		const bool escape = Nexus::CorePlaying() || KeyMap::InputMappingToPspButton(InputMapping(DEVICE_ID_KEYBOARD, NKCODE_ESCAPE), nullptr);
++		const KeyInput pause(escape ? DEVICE_ID_KEYBOARD : DEVICE_ID_PAD_0, escape ? NKCODE_ESCAPE : NKCODE_HOME, KeyInputFlags::DOWN);
++		NativeKey(pause);
++		NativeKey(KeyInput(pause.deviceId, pause.keyCode, KeyInputFlags::UP));
++		return true;
++	}
  	double now = time_now_d();
  
  	System_Notify(SystemNotification::ACTIVITY);
-@@ -2027,6 +2044,9 @@ bool NativeKey(const KeyInput &key) {
+@@ -2027,6 +2061,12 @@ bool NativeKey(const KeyInput &key) {
  }
  
  void NativeAxis(const AxisInput *axes, size_t count) {
++	for (size_t i = 0; i < count; i++) {
++		Nexus::PadAxis(axes[i]);
++	}
 +	if (Nexus::MenuVisible()) {
 +		return;
 +	}
@@ -262,6 +335,215 @@ index 706f9a6..0528de8 100644
  	if (!System_GetPropertyBool(SYSPROP_CAN_RESTRICT_ORIENTATION)) {
  		// The setting is hidden, so don't act on a value left over from before.
  		return UIInterfaceOrientationMaskAll;
+diff --git a/ios/Controls.mm b/ios/Controls.mm
+index 14b525c..aec4b4d 100644
+--- a/ios/Controls.mm
++++ b/ios/Controls.mm
+@@ -11,8 +11,33 @@
+ #include "Common/System/NativeApp.h"
+ #include "Common/System/Display.h"
+ #include "Core/KeyMap.h"
++#include "UI/NexusPad.h"
++
++#if !PPSSPP_PLATFORM(TVOS)
++#import <CoreHaptics/CoreHaptics.h>
++#endif
++#import <QuartzCore/QuartzCore.h>
++
++#include <map>
++#include <vector>
++
++// Nexus Emu: el menú es una página web, y WebKit cambia los avisos (valueChangedHandler) del mando por los suyos.
++// Por eso además se mira su estado en cada fotograma. Todo esto va en el hilo principal.
++struct NexusButton { GCControllerButtonInput *input; InputKeyCode key; };
++struct NexusTrigger { GCControllerButtonInput *input; InputAxis axis; };
++struct NexusAxis { GCControllerAxisInput *input; InputAxis axis; float sign; };
++static std::vector<NexusButton> g_buttons;
++static std::vector<NexusTrigger> g_triggers;
++static std::vector<NexusAxis> g_axes;
++static std::map<int, bool> g_sentKeys;
++static std::map<int, float> g_sentAxes;
+ 
+ static void controllerButtonPressed(BOOL pressed, InputKeyCode keyCode) {
++	bool &sent = g_sentKeys[(int)keyCode];
++	if (sent == (bool)pressed) {
++		return;
++	}
++	sent = (bool)pressed;
+ 	KeyInput key;
+ 	key.deviceId = DEVICE_ID_PAD_0;
+ 	key.flags = pressed ? KeyInputFlags::DOWN : KeyInputFlags::UP;
+@@ -21,6 +46,11 @@ static void controllerButtonPressed(BOOL pressed, InputKeyCode keyCode) {
+ }
+ 
+ static void analogTriggerPressed(InputAxis axis, float value) {
++	float &sent = g_sentAxes[(int)axis];
++	if (sent == value) {
++		return;
++	}
++	sent = value;
+ 	AxisInput axisInput;
+ 	axisInput.deviceId = DEVICE_ID_PAD_0;
+ 	axisInput.axisId = axis;
+@@ -33,6 +63,7 @@ static void bindButton(GCControllerButtonInput *input, InputKeyCode keyCode) {
+ 	if (input == nil) {
+ 		return;
+ 	}
++	g_buttons.push_back({ input, keyCode });
+ 	input.valueChangedHandler = ^(GCControllerButtonInput *button, float value, BOOL pressed) {
+ 		controllerButtonPressed(pressed, keyCode);
+ 	};
+@@ -42,6 +73,7 @@ static void bindTrigger(GCControllerButtonInput *trigger, InputAxis axis) {
+ 	if (trigger == nil) {
+ 		return;
+ 	}
++	g_triggers.push_back({ trigger, axis });
+ 	trigger.valueChangedHandler = ^(GCControllerButtonInput *button, float value, BOOL pressed) {
+ 		analogTriggerPressed(axis, value);
+ 	};
+@@ -61,22 +93,95 @@ static void bindStick(GCControllerDirectionPad *stick, InputAxis xAxis, InputAxi
+ 	if (stick == nil) {
+ 		return;
+ 	}
++	g_axes.push_back({ stick.xAxis, xAxis, 1.0f });
++	g_axes.push_back({ stick.yAxis, yAxis, -1.0f });
+ 	stick.xAxis.valueChangedHandler = ^(GCControllerAxisInput *axis, float value) {
+-		AxisInput axisInput;
+-		axisInput.deviceId = DEVICE_ID_PAD_0;
+-		axisInput.axisId = xAxis;
+-		axisInput.value = value;
+-		NativeAxis(&axisInput, 1);
++		analogTriggerPressed(xAxis, value);
+ 	};
+ 	stick.yAxis.valueChangedHandler = ^(GCControllerAxisInput *axis, float value) {
+-		AxisInput axisInput;
+-		axisInput.deviceId = DEVICE_ID_PAD_0;
+-		axisInput.axisId = yAxis;
+-		axisInput.value = -value;
+-		NativeAxis(&axisInput, 1);
++		analogTriggerPressed(yAxis, -value);
+ 	};
+ }
+ 
++@interface NexusPadReader : NSObject
++@end
++
++@implementation NexusPadReader {
++	CADisplayLink *_link;
++	GCController *_controller;
++#if !PPSSPP_PLATFORM(TVOS)
++	CHHapticEngine *_engine;
++	id<CHHapticPatternPlayer> _player;
++#endif
++}
++
+++ (instancetype)shared {
++	static NexusPadReader *reader;
++	static dispatch_once_t once;
++	dispatch_once(&once, ^{ reader = [[NexusPadReader alloc] init]; });
++	return reader;
++}
++
++- (void)start:(GCController *)controller {
++	[self stop];
++	_controller = controller;
++	_link = [CADisplayLink displayLinkWithTarget:self selector:@selector(read)];
++	[_link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
++	Nexus::SetRumbler([](float strength) {
++		dispatch_async(dispatch_get_main_queue(), ^{ [[NexusPadReader shared] rumble:strength]; });
++	});
++}
++
++- (void)stop {
++	[_link invalidate];
++	_link = nil;
++	[self rumble:0.0f];
++#if !PPSSPP_PLATFORM(TVOS)
++	[_engine stopWithCompletionHandler:nil];
++	_engine = nil;
++#endif
++	_controller = nil;
++}
++
++- (void)read {
++	for (const NexusButton &button : g_buttons) {
++		controllerButtonPressed(button.input.pressed, button.key);
++	}
++	for (const NexusTrigger &trigger : g_triggers) {
++		analogTriggerPressed(trigger.axis, trigger.input.value);
++	}
++	for (const NexusAxis &axis : g_axes) {
++		analogTriggerPressed(axis.axis, axis.input.value * axis.sign);
++	}
++}
++
++- (void)rumble:(float)strength {
++#if !PPSSPP_PLATFORM(TVOS)
++	[_player stopAtTime:CHHapticTimeImmediate error:nil];
++	_player = nil;
++	if (strength <= 0.0f || _controller.haptics == nil) {
++		return;
++	}
++	if (_engine == nil) {
++		_engine = [_controller.haptics createEngineWithLocality:GCHapticsLocalityDefault];
++	}
++	// Se para sola si nadie la usa, así que se arranca siempre.
++	if (![_engine startAndReturnError:nil]) {
++		_engine = nil;
++		return;
++	}
++	CHHapticEventParameter *intensity = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:strength];
++	CHHapticEvent *event = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous parameters:@[ intensity ] relativeTime:0.0 duration:10.0];
++	CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[ event ] parameters:@[] error:nil];
++	if (pattern != nil) {
++		_player = [_engine createPlayerWithPattern:pattern error:nil];
++		[_player startAtTime:CHHapticTimeImmediate error:nil];
++	}
++#endif
++}
++
++@end
++
+ // Newer iOS versions (17.4+) also have GCInputDirectionalDpad as a name for it.
+ static GCControllerDirectionPad *findDpad(GCPhysicalInputProfile *profile) {
+ 	GCControllerDirectionPad *dpad = profile.dpads[GCInputDirectionPad];
+@@ -108,6 +213,14 @@ bool InitController(GCController *controller) {
+ 	const std::string controllerName = [controller.vendorName ?: @"Gamepad" UTF8String];
+ 	KeyMap::NotifyPadConnected(DEVICE_ID_PAD_0, controllerName);
+ 
++	g_buttons.clear();
++	g_triggers.clear();
++	g_axes.clear();
++	g_sentKeys.clear();
++	g_sentAxes.clear();
++	Nexus::PadConnected(std::string([controller.productCategory UTF8String]) + " " + controllerName);
++	[[NexusPadReader shared] start:controller];
++
+ 	if (extendedProfile != nil) {
+ 		bindButton(extendedProfile.buttonA, NKCODE_BUTTON_2); // Cross
+ 		bindButton(extendedProfile.buttonB, NKCODE_BUTTON_3); // Circle
+@@ -158,7 +271,12 @@ void ShutdownController(GCController *controller) {
+ 	for (GCControllerElement* element in controller.physicalInputProfile.allElements) {
+ 		element.preferredSystemGestureState = GCSystemGestureStateEnabled;
+ 	}
++	[[NexusPadReader shared] stop];
++	g_buttons.clear();
++	g_triggers.clear();
++	g_axes.clear();
+ 	ReleaseControllerInputs();
++	Nexus::PadConnected("");
+ 	KeyMap::NotifyPadDisconnected(DEVICE_ID_PAD_0);
+ }
+ 
+@@ -180,6 +298,8 @@ void ReleaseControllerInputs() {
+ 		NKCODE_BUTTON_START,
+ 		NKCODE_HOME
+ 	};
++	g_sentKeys.clear();
++	g_sentAxes.clear();
+ 	for (InputKeyCode keyCode : keycodes) {
+ 		KeyInput key;
+ 		key.deviceId = DEVICE_ID_PAD_0;
 diff --git a/ios/Launch Screen.storyboard b/ios/Launch Screen.storyboard
 index 763750e..510f816 100644
 --- a/ios/Launch Screen.storyboard	

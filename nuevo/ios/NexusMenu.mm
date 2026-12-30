@@ -2,13 +2,17 @@
 #import "NexusMenu.h"
 
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
 
+#include <cmath>
+#include <cstring>
 #include <string>
 
 #include "Common/File/Path.h"
 #include "Common/Log.h"
 #include "UI/NexusBridge.h"
+#include "UI/NexusPad.h"
 
 static NSString *const kScheme = @"nexus";
 
@@ -29,6 +33,10 @@ static std::string FromJS(id value) {
 	NSMutableSet *_tasks;  // Peticiones sin contestar. Solo en el hilo principal.
 	dispatch_queue_t _queue;
 	BOOL _ready;
+	CADisplayLink *_padLink;
+	std::string _padName;
+	uint32_t _padButtons;
+	float _padAxes[4];
 }
 
 + (instancetype)shared {
@@ -69,6 +77,7 @@ static std::string FromJS(id value) {
 		_web.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
 		_web.scrollView.scrollEnabled = NO;
 		_web.allowsLinkPreview = NO;
+		[self lockZoom];
 		[_web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"nexus://app/menu.html"]]];
 	}
 	_web.frame = controller.view.bounds;
@@ -86,12 +95,44 @@ static std::string FromJS(id value) {
 	});
 }
 
+// Sin ampliar con dos dedos. WebKit vuelve a poner sus límites al cargar la página, por eso se repite entonces.
+- (void)lockZoom {
+	_web.scrollView.minimumZoomScale = 1.0;
+	_web.scrollView.maximumZoomScale = 1.0;
+	_web.scrollView.bouncesZoom = NO;
+	_web.scrollView.pinchGestureRecognizer.enabled = NO;
+}
+
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+	[self lockZoom];
+}
+
 - (void)show:(BOOL)visible {
 	_web.hidden = !visible;
+	[self lockZoom];
 	[self run:[NSString stringWithFormat:@"Nexus.visible(%@)", visible ? @"true" : @"false"]];
 	if (visible) {
 		[self sendLibrary];  // Las partidas pueden haber cambiado.
 	}
+}
+
+// La página no puede leer el mando ella misma: WebKit se quedaría con él y no llegaría a los juegos.
+- (void)sendPad {
+	if (!_ready || !Nexus::MenuVisible()) {
+		return;
+	}
+	const Nexus::PadState pad = Nexus::PadNow();
+	float axes[4];
+	for (int i = 0; i < 4; i++) {
+		axes[i] = roundf(pad.axes[i] * 10.0f) / 10.0f;
+	}
+	if (pad.name == _padName && pad.buttons == _padButtons && !memcmp(axes, _padAxes, sizeof(axes))) {
+		return;
+	}
+	_padName = pad.name;
+	_padButtons = pad.buttons;
+	memcpy(_padAxes, axes, sizeof(axes));
+	[self run:[NSString stringWithFormat:@"Nexus.pad(%@,%u,[%.1f,%.1f,%.1f,%.1f])", [self literal:ToNS(pad.name)], pad.buttons, axes[0], axes[1], axes[2], axes[3]]];
 }
 
 - (void)run:(NSString *)script {
@@ -143,6 +184,11 @@ static std::string FromJS(id value) {
 
 	if (type == "ready") {
 		_ready = YES;
+		_padName.clear();  // Una página recién abierta no sabe nada del mando.
+		if (!_padLink) {
+			_padLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(sendPad)];
+			[_padLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+		}
 		const std::string state = Nexus::GetState();
 		if (!state.empty()) {
 			[self run:[NSString stringWithFormat:@"Nexus.setState(%@)", [self literal:ToNS(state)]]];
@@ -155,7 +201,11 @@ static std::string FromJS(id value) {
 		dispatch_async(_queue, ^{ Nexus::SetState(data); });
 	} else if (type == "play") {
 		// Por la misma cola que el estado, para que el juego arranque con los últimos ajustes.
-		dispatch_async(_queue, ^{ Nexus::Boot(gameId, profile); });
+		const bool fresh = [body[@"fresh"] isKindOfClass:[NSNumber class]] && [body[@"fresh"] boolValue];
+		dispatch_async(_queue, ^{ Nexus::Boot(gameId, profile, fresh); });
+	} else if (type == "rumble") {
+		Nexus::Rumble(1.0f);
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ Nexus::Rumble(0.0f); });
 	} else if (type == "reload") {
 		[self sendLibrary];
 	} else if (type == "import") {
@@ -260,7 +310,7 @@ static std::string FromJS(id value) {
 		} else if (![path containsString:@".."]) {
 			NSString *root = [[NSBundle mainBundle].resourcePath stringByAppendingPathComponent:@"assets/nexus"];
 			data = [NSData dataWithContentsOfFile:[root stringByAppendingPathComponent:path]];
-			type = @{ @"html" : @"text/html", @"css" : @"text/css", @"js" : @"text/javascript", @"webp" : @"image/webp" }[path.pathExtension] ?: type;
+			type = @{ @"html" : @"text/html", @"css" : @"text/css", @"js" : @"text/javascript", @"webp" : @"image/webp", @"m4a" : @"audio/mp4" }[path.pathExtension] ?: type;
 		}
 		dispatch_async(dispatch_get_main_queue(), ^{
 			if (![self->_tasks containsObject:task]) {
