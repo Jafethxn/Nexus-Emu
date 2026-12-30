@@ -79,31 +79,21 @@ const tabOf=c=>NIN.includes(c)?'nin':c;
 const TABS=[['fav','Favoritos','star'],['psp','PSP','psp'],['vita','VITA','vita'],['ps1','PS1','ps1'],['nin','NINTENDO','nin'],['col','Colecciones','col'],['set','Ajustes','gear']];
 const drawTabs=()=>{const on=$('#set').hidden?tab:'set';$('#tabs').innerHTML=TABS.map(([k,n,i])=>`<button data-tab="${k}" class="${CON[k]||k==='nin'?'con':k==='set'?'':'solo'}" ${k===on?'aria-current="page"':''} aria-label="${CON[k]?.n||n}">${media('tab:'+k)||I(i)+`<span>${n}</span>`}</button>`).join('');
  const a=$('#tabs [aria-current]'),t=$('#tabs');if(a)t.scrollLeft=a.offsetLeft-t.offsetLeft-(t.clientWidth-a.clientWidth)/2;$('#me').innerHTML=av(me());$('#me').ariaLabel='Perfil: '+me().name};
-let rows=[];const last={};   // rows: las filas del carrusel. Solo hay varias en Nintendo > Todas, una por consola. last: dónde se quedó cada una
 const fill=(keep)=>{const p=me(),id=keep&&list[sel]?.id;$('#cols').innerHTML=tab==='vita'?`<button class="chip note" data-vita>${I('info')}PS Vita necesita activar JIT. Ver cómo</button>`:'';
- if(tab==='fav')list=games.filter(g=>p.fav.includes(g.id));else if(CON[tab])list=games.filter(g=>g.c===tab);else if(tab==='nin'){const has=NIN.filter(c=>games.some(g=>g.c===c));if(!has.includes(nin))nin='';list=games.filter(g=>nin?g.c===nin:NIN.includes(g.c)).sort((a,b)=>NIN.indexOf(a.c)-NIN.indexOf(b.c));if(has.length>1)$('#cols').innerHTML=['',...has].map(c=>`<button class="chip" data-nin="${c}" aria-pressed="${c===nin}">${c?CON[c].n:'Todas'}</button>`).join('')}
+ if(tab==='fav')list=games.filter(g=>p.fav.includes(g.id));else if(CON[tab])list=games.filter(g=>g.c===tab);else if(tab==='nin'){const has=NIN.filter(c=>games.some(g=>g.c===c));if(!has.includes(nin))nin='';list=games.filter(g=>nin?g.c===nin:NIN.includes(g.c));if(has.length>1)$('#cols').innerHTML=['',...has].map(c=>`<button class="chip" data-nin="${c}" aria-pressed="${c===nin}">${c?CON[c].n:'Todas'}</button>`).join('')}
  else{const ks=Object.keys(p.cols);if(!ks.includes(col))col=ks[0]||null;list=col?games.filter(g=>p.cols[col].includes(g.id)):[];$('#cols').innerHTML=ks.map(k=>`<button class="chip" data-col="${esc(k)}" aria-pressed="${k===col}">${esc(k)}</button>`).join('')+`<button class="chip" data-newcol>${I('plus')}Nueva</button>`}
- const cs=[...new Set(list.map(g=>g.c))],many=tab==='nin'&&!nin&&cs.length>1;rows=many?cs.map(c=>list.map((g,i)=>g.c===c?i:-1).filter(i=>i>=0)):[list.map((g,i)=>i)];
- $('#stage').classList.toggle('many',many);
- $('#car').innerHTML=!list.length?'':rows.map(r=>`<div class="shelf">${r.map(i=>{const g=list[i];return `<button class="card" data-i="${i}" style="--r:${ratio(g)}" aria-label="${esc(g.t)}, ${CON[g.c].n}"><span class="cov">${cover(g)}</span></button>`}).join('')}</div>`).join('');
- $('#rail').innerHTML=many?rows.map((r,k)=>`<button data-row="${k}" aria-label="${CON[list[r[0]].c].n}"></button>`).join(''):'';
+ $('#car').innerHTML=list.map((g,i)=>`<button class="card" data-i="${i}" style="--r:${ratio(g)}" aria-label="${esc(g.t)}, ${CON[g.c].n}"><span class="cov">${cover(g)}</span></button>`).join('');
  $('#empty').innerHTML=list.length?'':(!games.length?'<b style="font-size:1.3em;color:var(--ink)">Aún no hay juegos</b>Añade el tuyo y Nexus Emu detecta de qué consola es.':tab==='fav'?'Aún no tienes favoritos. Entra en una consola y pulsa Favorito en un juego.':tab==='col'?(col?'Esta colección está vacía. Añade juegos desde el botón Menú de cada juego.':'Crea una colección para agrupar tus juegos.'):'No hay juegos de '+(CON[tab]?.n||'Nintendo')+'.')+(tab==='col'?'':`<button class="pill go" data-add>${I('plus')}Añadir juego</button>`);
- const i=list.findIndex(g=>g.id===id);sel=-1;if(many)rows.forEach((r,k)=>{const i=r.find(i=>list[i].id===last[list[i].c]);place(k,i??r[0])});go(i>=0?i:many?rows[0].find(i=>list[i].id===last[list[i].c])??0:Math.min(2,(list.length-1)>>1),true)};
-const shelves=()=>$$('.shelf'),rowOf=i=>rows.findIndex(r=>r.includes(i));
-const left=c=>c.offsetLeft+c.offsetWidth/2-c.parentNode.clientWidth/2,topOf=r=>r.offsetTop+r.offsetHeight/2-$('#car').clientHeight/2;
+ const i=list.findIndex(g=>g.id===id);sel=-1;go(i>=0?i:Math.min(2,(list.length-1)>>1),true)};
+const left=c=>c.offsetLeft+c.offsetWidth/2-$('#car').clientWidth/2;
 const near=(a,v)=>a.reduce((b,x,i)=>Math.abs(x-v)<Math.abs(a[b]-v)?i:b,0);
-// El hueco de los lados deja centradas la primera y la última, que pueden medir distinto.
-const place=(k,i,b='auto')=>{const r=shelves()[k],c=r.children;r.style.paddingLeft=`calc(50% - ${c[0].offsetWidth/2}px)`;r.style.paddingRight=`calc(50% - ${c[c.length-1].offsetWidth/2}px)`;r.scrollTo({left:left(c[rows[k].indexOf(i)]),behavior:b})};
-const go=(i,now)=>{if(!list.length){sel=0;info();return}i=Math.max(0,Math.min(list.length-1,i));const b=now?'auto':'smooth';if(me().look.grid){mark(i);$$('.card')[i].scrollIntoView({block:'nearest',behavior:b});return}
- const k=rowOf(i);if(now)rows.forEach((r,j)=>{if(j!==k)place(j,r.find(i=>list[i].id===last[list[i].c])??r[0])});place(k,i,b);$('#car').scrollTo({top:topOf(shelves()[k]),behavior:b});if(now){mark(i);shape()}};
-// Arriba y abajo: de una consola a la de al lado, en el juego donde se quedó.
-const goRow=k=>{const r=rows[k];if(r)go(r.find(i=>list[i].id===last[list[i].c])??r[0])};
-const mark=i=>{if(i===sel)return;const f=sel>=0;sel=i;$$('.card').forEach((c,j)=>c.toggleAttribute('aria-current',j===i));last[list[i].c]=list[i].id;if(f)tick();info()};
-const shape=()=>{if(me().look.grid||!list.length)return;const sh=shelves(),cur=near(sh.map(topOf),$('#car').scrollTop);
- sh.forEach((r,k)=>{r.classList.toggle('off',k!==cur);const cs=[...r.children],p=cs.map(left),v=r.scrollLeft,n=near(p,v),o=v<p[n]?n-1:n+1,x=n+(p[o]===undefined?0:(v-p[n])/Math.abs(p[o]-p[n]));
-  cs.forEach((c,i)=>{const d=i-x,a=Math.min(1,Math.abs(d)),s=Math.sign(d);c.firstChild.style.transform=`translateX(${s*a*9}%) rotateY(${-s*a*20}deg) scale(${1.1-a*.26})`;c.style.zIndex=99-Math.round(Math.abs(d))});if(k===cur)mark(rows[k][n])});
- $$('#rail button').forEach((b,k)=>b.toggleAttribute('aria-current',k===cur))};
-let raf;$('#car').addEventListener('scroll',()=>{raf||=requestAnimationFrame(()=>{raf=0;shape()})},{passive:true,capture:true});
+const go=(i,now)=>{if(!list.length){sel=0;info();return}i=Math.max(0,Math.min(list.length-1,i));const b=now?'auto':'smooth',r=$('#car'),c=r.children;if(me().look.grid){r.style.padding='';mark(i);c[i].scrollIntoView({block:'nearest',behavior:b});return}
+ // El hueco de los lados deja centradas la primera y la última, que pueden medir distinto.
+ r.style.paddingLeft=`calc(50% - ${c[0].offsetWidth/2}px)`;r.style.paddingRight=`calc(50% - ${c[c.length-1].offsetWidth/2}px)`;r.scrollTo({left:left(c[i]),behavior:b});if(now){mark(i);shape()}};
+const mark=i=>{if(i===sel)return;const f=sel>=0;sel=i;$$('.card').forEach((c,j)=>c.toggleAttribute('aria-current',j===i));if(f)tick();info()};
+const shape=()=>{if(me().look.grid||!list.length)return;const cs=[...$('#car').children],p=cs.map(left),v=$('#car').scrollLeft,n=near(p,v),o=v<p[n]?n-1:n+1,x=n+(p[o]===undefined?0:(v-p[n])/Math.abs(p[o]-p[n]));
+ cs.forEach((c,i)=>{const d=i-x,a=Math.min(1,Math.abs(d)),s=Math.sign(d);c.firstChild.style.transform=`translateX(${s*a*9}%) rotateY(${-s*a*20}deg) scale(${1.1-a*.26})`;c.style.zIndex=99-Math.round(Math.abs(d))});mark(n)};
+let raf;$('#car').addEventListener('scroll',()=>{raf||=requestAnimationFrame(()=>{raf=0;shape()})},{passive:true});
 new ResizeObserver(()=>{if(list.length&&$('#set').hidden)go(sel,true)}).observe($('#stage'));
 const info=()=>{const g=list[sel],p=me();if(!g){$('#info').innerHTML='';return}const f=p.fav.includes(g.id);
  $('#info').innerHTML=`<div class="th" style="background-image:${thumb(g)}"></div><div class="tx"><h1>${esc(g.t)}</h1><p>${[CON[g.c].n,g.code,g.gb,p.saves[g.id]||'Sin partidas de '+p.name].filter(Boolean).map(esc).join(' · ')}</p></div><div class="acts"><button class="pill go" data-a="play">${I('play')}Jugar</button><button class="pill" data-a="menu" aria-label="Menú del juego">${I('menu')}<span>Menú</span></button><button class="pill ${f?'on':''}" data-a="fav" aria-pressed="${f}" aria-label="Favorito">${I('star')}<span>Favorito</span></button></div>`};
@@ -130,7 +120,7 @@ const search=()=>{open('Buscar',`<div style="padding:10px 0"><input type="text" 
 const setTab=k=>{if(k==='set')return openSet();$('#set').hidden=true;$('#home').hidden=false;tab=k;drawTabs();fill()};
 const swap=id=>{S.cur=id;save();music();look();drawTabs();fill();okS();toast('Hola, '+me().name)};
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
- if(d.tab){tick();setTab(d.tab)}else if(d.row)goRow(+d.row);else if(d.i!==undefined){+d.i===sel?play():go(+d.i)}
+ if(d.tab){tick();setTab(d.tab)}else if(d.i!==undefined){+d.i===sel?play():go(+d.i)}
  else if(d.col){col=d.col;fill()}else if(d.nin!==undefined){nin=d.nin;fill()}else if('newcol' in d)newCol();else if('vita' in d)vita();else if('add' in d)addGame();
  else if(d.pr){close();if(d.pr!==S.cur)swap(d.pr)}
  else if(d.goto){close();const g=games.find(g=>g.id===d.goto);nin='';setTab(tabOf(g.c));go(list.indexOf(g),true)}
@@ -166,6 +156,6 @@ document.addEventListener('touchmove',e=>{if(!dr)return;const t=e.touches[0],now
  if(!dr.on){const x=t.clientX-dr.x,y=t.clientY-dr.y;if(Math.hypot(x,y)<8)return;dr.h=Math.abs(x)>Math.abs(y);dr.el=scroller(dr.t,dr.h);dr.on=true;dr.p=dr.h?t.clientX:t.clientY;dr.at=now;if(dr.el)dr.el.style.scrollSnapType='none'}
  e.preventDefault();if(!dr.el)return;const p=dr.h?t.clientX:t.clientY,d=dr.p-p;dr.el[dr.h?'scrollLeft':'scrollTop']+=d;dr.v=dr.v*.6+d/Math.max(1,now-dr.at)*.4;dr.p=p;dr.at=now},{passive:false});
 const endDrag=()=>{const d=dr;dr=null;if(!d?.on||!d.el)return;const k=d.h?'scrollLeft':'scrollTop';
- const sh=d.el.classList.contains('shelf');if((sh||d.el.id==='car')&&!me().look.grid){const ps=sh?[...d.el.children].map(left):shelves().map(topOf),a=d.el[k],b=ps[near(ps,a+d.v*170)],t0=performance.now(),f=()=>{const q=Math.min(1,(performance.now()-t0)/320);d.el[k]=a+(b-a)*(1-(1-q)**3);if(q<1)iner=requestAnimationFrame(f);else d.el.style.scrollSnapType=''};f();return}
+ if(d.el.id==='car'&&!me().look.grid){const ps=[...d.el.children].map(left),a=d.el[k],b=ps[near(ps,a+d.v*170)],t0=performance.now(),f=()=>{const q=Math.min(1,(performance.now()-t0)/320);d.el[k]=a+(b-a)*(1-(1-q)**3);if(q<1)iner=requestAnimationFrame(f);else d.el.style.scrollSnapType=''};f();return}
  let v=d.v*16;const f=()=>{d.el[k]+=v;v*=.95;if(Math.abs(v)>.3)iner=requestAnimationFrame(f);else d.el.style.scrollSnapType=''};f()};
 document.addEventListener('touchend',endDrag);document.addEventListener('touchcancel',endDrag);
