@@ -5,6 +5,13 @@ workflows:
     max_build_duration: 120
     environment:
       xcode: latest
+    # Compila solo al marcar una versión (v0.3.0...), no con cada cambio, para no gastar minutos.
+    triggering:
+      events:
+        - tag
+      tag_patterns:
+        - pattern: 'v*'
+          include: true
     scripts:
       - name: Compilar
         script: ./compilar.sh
