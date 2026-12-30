@@ -377,3 +377,19 @@ index d3eb409..15fe70e 100644
  	[self handleURLContextsWhileRunning:URLContexts];
  }
  
+diff --git a/ios/ViewController.mm b/ios/ViewController.mm
+index 3fec821..3c55dda 100644
+--- a/ios/ViewController.mm
++++ b/ios/ViewController.mm
+@@ -137,7 +137,10 @@ static void RenderLoop(GraphicsContext *graphicsContext, CAMetalLayer *metalLaye
+ 	const auto frame = [](GraphicsContext *graphicsContext) {
+ 		ApplyPendingResolution();
+ 		StartAudioIfSoundTurnedOn();
+-		NativeFrame(graphicsContext);
++		// Este hilo no tiene quien vacíe los objetos temporales de Metal: sin esto se acumulan hasta cerrar.
++		@autoreleasepool {
++			NativeFrame(graphicsContext);
++		}
+ 		return !exitRenderLoop;
+ 	};
+ 	RunGraphicsLoop(graphicsContext, new NativeApplication(), frame, []() { return exitRenderLoop.load(); });

@@ -1,4 +1,4 @@
-// Nexus Emu, por Jafeth.xn y ItsKroxz. GPL 2.0 o posterior.
+// Nexus Emu, por Jafeth.xn. GPL 2.0 o posterior.
 #include "ppsspp_config.h"
 
 #include <algorithm>
@@ -1084,19 +1084,26 @@ private:
 
 	void DrawGame(UIContext &dc, const Bounds &screen) {
 		if (core_.TakeFrame(&pixels_, &width_, &height_) || (!texture_ && !pixels_.empty())) {
-			if (texture_) {
+			if (texture_ && (texture_->Width() != width_ || texture_->Height() != height_)) {
 				texture_->Release();
+				texture_ = nullptr;
 			}
-			Draw::TextureDesc desc{};
-			desc.type = Draw::TextureType::LINEAR2D;
-			desc.format = Draw::DataFormat::R8G8B8A8_UNORM;
-			desc.width = width_;
-			desc.height = height_;
-			desc.depth = 1;
-			desc.mipLevels = 1;
-			desc.tag = "ps1";
-			desc.initData.push_back((const uint8_t *)pixels_.data());
-			texture_ = dc.GetDrawContext()->CreateTexture(desc);
+			const uint8_t *data = (const uint8_t *)pixels_.data();
+			if (texture_) {
+				// La misma imagen siempre. Crear una por fotograma llenaba la memoria del iPhone.
+				dc.GetDrawContext()->UpdateTextureLevels(texture_, &data, nullptr, 1);
+			} else {
+				Draw::TextureDesc desc{};
+				desc.type = Draw::TextureType::LINEAR2D;
+				desc.format = Draw::DataFormat::R8G8B8A8_UNORM;
+				desc.width = width_;
+				desc.height = height_;
+				desc.depth = 1;
+				desc.mipLevels = 1;
+				desc.tag = "nexus";
+				desc.initData.push_back(data);
+				texture_ = dc.GetDrawContext()->CreateTexture(desc);
+			}
 		}
 		if (!texture_) {
 			return;

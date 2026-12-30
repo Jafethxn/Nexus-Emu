@@ -1,4 +1,4 @@
-// Nexus Emu, por Jafeth.xn y ItsKroxz. GPL 2.0 o posterior.
+// Nexus Emu, por Jafeth.xn. GPL 2.0 o posterior.
 // Pantalla de juego de las consolas que no son PSP. Cada una usa un motor libre con la interfaz de libretro,
 // que va en Frameworks/ dentro de la app. Los descarga y compila motores.sh.
 #pragma once

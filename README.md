@@ -1,6 +1,6 @@
 # Nexus Emu
 
-Emulador para iPhone con un menú tipo consola. Hecho por **Jafeth.xn** y **ItsKroxz**.
+Emulador para iPhone con un menú tipo consola. Hecho por **Jafeth.xn**.
 
 | Consola | Estado | Necesita |
 |---|---|---|

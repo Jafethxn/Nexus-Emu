@@ -1,4 +1,4 @@
-// Nexus Emu, por Jafeth.xn y ItsKroxz. GPL 2.0 o posterior.
+// Nexus Emu, por Jafeth.xn. GPL 2.0 o posterior.
 // Si la app se cierra de golpe, deja escrito en Informe.txt qué estaba pasando.
 #pragma once
 

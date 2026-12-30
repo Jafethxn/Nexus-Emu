@@ -1,4 +1,4 @@
-// Nexus Emu, por Jafeth.xn y ItsKroxz. GPL 2.0 o posterior.
+// Nexus Emu, por Jafeth.xn. GPL 2.0 o posterior.
 #import "NexusMenu.h"
 
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>

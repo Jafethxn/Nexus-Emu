@@ -1,4 +1,4 @@
-// Nexus Emu, por Jafeth.xn y ItsKroxz. Basado en PPSSPP. GPL 2.0 o posterior.
+// Nexus Emu, por Jafeth.xn. Basado en PPSSPP. GPL 2.0 o posterior.
 // Une el menú de Nexus Emu (assets/nexus) con el emulador.
 #pragma once
 

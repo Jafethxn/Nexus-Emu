@@ -1,4 +1,4 @@
-// Nexus Emu, por Jafeth.xn y ItsKroxz. GPL 2.0 o posterior.
+// Nexus Emu, por Jafeth.xn. GPL 2.0 o posterior.
 #include "ppsspp_config.h"
 
 #include <atomic>
@@ -116,9 +116,17 @@ void ReportInit(const Path &folder) {
 	backtrace(frame, 2);
 }
 
+// Memoria al empezar y cada minuto: dice si crece sola o si el juego ya la pide de golpe.
+static std::string g_trail;
+static time_t g_startTime;
+static int g_minutes;  // Los que ya están apuntados.
+
 void ReportPlaying(const std::string &game) {
 	snprintf(g_game, sizeof(g_game), "%s", game.c_str());
 	g_nextLine = 0;
+	g_trail.clear();
+	g_startTime = time(nullptr);
+	g_minutes = -1;
 	if (game.empty()) {
 		unlink(g_marker);
 	} else {
@@ -131,10 +139,15 @@ void ReportTick() {
 		return;
 	}
 	const time_t now = time(nullptr);
+	const int minutes = (int)((now - g_startTime) / 60);
+	if (minutes > g_minutes && minutes <= 60) {
+		g_minutes = minutes;
+		g_trail += "Minuto " + std::to_string(minutes) + ": " + std::to_string(MemoryMB()) + " MB\n";
+	}
 	char hour[64];
 	struct tm local{};
 	strftime(hour, sizeof(hour), "%Y-%m-%d %H:%M:%S", localtime_r(&now, &local));
-	File::WriteStringToFile(true, std::string("Juego: ") + g_game + "\nMemoria: " + std::to_string(MemoryMB()) + " MB\nUltima señal de vida: " + hour + "\n", Path(std::string(g_marker)));
+	File::WriteStringToFile(true, std::string("Juego: ") + g_game + "\nMemoria: " + std::to_string(MemoryMB()) + " MB\n" + g_trail + "Ultima señal de vida: " + hour + "\n", Path(std::string(g_marker)));
 }
 
 void ReportLog(const char *line) {
