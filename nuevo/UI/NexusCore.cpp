@@ -36,7 +36,9 @@
 #include "Common/UI/View.h"
 #include "Common/UI/ViewGroup.h"
 #include "Core/System.h"
+#include "UI/NexusBridge.h"
 #include "UI/NexusCore.h"
+#include "UI/NexusReport.h"
 
 #include "ext/nexus/libretro.h"
 
@@ -244,6 +246,7 @@ private:
 		va_start(args, format);
 		vsnprintf(line, sizeof(line), format, args);
 		va_end(args);
+		ReportLog(line);
 #if !PPSSPP_PLATFORM(IOS)
 		if (getenv("NEXUS_TEST")) {
 			printf("Motor: %s", line);
@@ -534,6 +537,13 @@ private:
 				count = 0;
 				continue;
 			}
+			if (waiting || total == 0) {
+				// Una reserva de unos 40 ms, para que el sonido no se corte mientras se llena sola.
+				static const int32_t silence[SOUND_BLOCK * 2]{};
+				for (int i = 0; i < 4; i++) {
+					System_AudioPushSamples(silence, 440, 1.0f);
+				}
+			}
 			waiting = false;
 			api_->retro_run();
 			PushSound();
@@ -545,6 +555,7 @@ private:
 				}
 			}
 			if (total % 300 == 0) {
+				ReportTick();
 				SaveCard();
 			}
 			double now = time_now_d();
@@ -616,11 +627,15 @@ static const float g_ratios[TB_COUNT] = { 0.467f, 0.467f, 0.467f, 0.467f, 1.0f, 
 class CoreScreen : public UIScreen {
 public:
 	explicit CoreScreen(const CoreSettings &settings) : settings_(settings), core_(settings) {
+		SetCorePlaying(true);
+		ReportPlaying(std::string(settings.system->name) + ": " + settings.game.GetFilename());
 		core_.lastSeen = time_now_d();
 		core_.Start();
 	}
 	~CoreScreen() override {
 		core_.Stop();
+		SetCorePlaying(false);
+		ReportPlaying("");
 		if (texture_) {
 			texture_->Release();
 		}
@@ -672,7 +687,9 @@ public:
 	bool key(const KeyInput &key) override {
 		const bool down = (bool)(key.flags & KeyInputFlags::DOWN), up = (bool)(key.flags & KeyInputFlags::UP);
 		if (key.keyCode == NKCODE_BACK || key.keyCode == NKCODE_ESCAPE || key.keyCode == NKCODE_HOME) {
-			if (down && !(key.flags & KeyInputFlags::IS_REPEAT) && !failed_) {
+			if (down && !(key.flags & KeyInputFlags::IS_REPEAT) && editing_) {
+				FinishEdit();
+			} else if (down && !(key.flags & KeyInputFlags::IS_REPEAT) && !failed_) {
 				SetMenu(!menu_);
 			}
 			return true;
@@ -718,6 +735,9 @@ public:
 	}
 
 	bool touch(const TouchInput &touch) override {
+		if (editing_) {
+			return EditTouch(touch);
+		}
 		if (menu_) {
 			return UIScreen::touch(touch);
 		}
@@ -732,7 +752,7 @@ public:
 		if (touch.flags & TouchInputFlags::DOWN) {
 			usingPad_ = false;
 			finger.button = Hit(touch.x, touch.y);
-			if (settings_.system->twoScreens && finger.button != TB_MENU && lower_.Contains(touch.x, touch.y)) {
+			if (settings_.system->twoScreens && !OnButton(touch.x, touch.y) && lower_.Contains(touch.x, touch.y)) {
 				finger.button = STYLUS;
 			}
 			finger.down = true;
@@ -764,6 +784,10 @@ protected:
 	void CreateViews() override {
 		using namespace UI;
 		root_ = new AnchorLayout(new LayoutParams(FILL_PARENT, FILL_PARENT));
+		if (editing_) {
+			CreateEditViews();
+			return;
+		}
 		if (!menu_) {
 			return;
 		}
@@ -778,6 +802,7 @@ protected:
 			for (int i = 0; i < (int)settings_.discs.size(); i++) {
 				list->Add(new Choice("Poner el disco " + std::to_string(i + 1)))->OnClick.Add([this, i](EventParams &) { core_.Give(Order::DISC, i); SetMenu(false); });
 			}
+			list->Add(new Choice("Mover los botones"))->OnClick.Add([this](EventParams &) { StartEdit(); });
 			list->Add(new Choice("Reiniciar"))->OnClick.Add([this](EventParams &) { core_.Give(Order::RESET); SetMenu(false); });
 		}
 		list->Add(new Choice("Salir al menú"))->OnClick.Add([this](EventParams &) { TriggerFinish(DR_OK); });
@@ -790,6 +815,12 @@ protected:
 		dc.FillRect(UI::Drawable(0xFF000000), screen);
 		dc.Flush();
 		DrawGame(dc, screen);
+		if (editing_) {
+			dc.FillRect(UI::Drawable(0x90000000), screen);
+			dc.Flush();
+			DrawTouch(dc);
+			return;
+		}
 		if (menu_) {
 			dc.FillRect(UI::Drawable(0xC0000000), screen);
 			dc.Flush();
@@ -873,7 +904,7 @@ private:
 	Bounds BoundsOf(int button) const {
 		// El botón del menú no se mueve: tiene que encontrarse siempre.
 		const float cx = button == TB_MENU ? 0.5f : settings_.touchPos[button][0], cy = button == TB_MENU ? 0.06f : settings_.touchPos[button][1];
-		const float w = g_widths[button] * screen_.w * (button == TB_MENU ? 1.0f : settings_.touchSize);
+		const float w = g_widths[button] * screen_.w * (button == TB_MENU ? 1.0f : settings_.touchSize * settings_.touchScale[button]);
 		const float h = w * g_ratios[button];
 		return Bounds::FromCenterWH(screen_.x + cx * screen_.w, screen_.y + cy * screen_.h, w, h);
 	}
@@ -896,6 +927,89 @@ private:
 			}
 		}
 		return best;
+	}
+
+	// Justo encima de lo que se ve, sin el margen de Hit.
+	bool OnButton(float x, float y) const {
+		const int button = Hit(x, y);
+		return button >= 0 && BoundsOf(button).Contains(x, y);
+	}
+
+	// ---- Mover los botones en medio de la partida ----
+
+	void StartEdit() {
+		editing_ = true;
+		selected_ = -1;
+		dragging_ = false;
+		RecreateViews();
+	}
+
+	void FinishEdit() {
+		TouchEdit edit;
+		edit.console = settings_.system->name;
+		for (int i = 0; i < TOUCH_BUTTONS; i++) {
+			if (Has(i)) {
+				edit.buttons.push_back({ TouchPlaces(settings_.system)[i].name, settings_.touchPos[i][0], settings_.touchPos[i][1], settings_.touchScale[i] });
+			}
+		}
+		TouchEdited(edit);
+		editing_ = false;
+		usingPad_ = false;
+		SetMenu(false);
+	}
+
+	void CreateEditViews() {
+		using namespace UI;
+		LinearLayout *bar = root_->Add(new LinearLayout(ORIENT_VERTICAL, new AnchorLayoutParams(330.0f, WRAP_CONTENT, g_display.dp_xres * 0.5f, g_display.dp_yres * 0.5f, NONE, NONE, Centering::Both)));
+		bar->SetSpacing(6.0f);
+		bar->Add(new TextView("Arrastra cada botón. Toca uno para cambiar su tamaño.", ALIGN_CENTER | FLAG_WRAP_TEXT, true, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+		LinearLayout *sizes = bar->Add(new LinearLayout(ORIENT_HORIZONTAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+		sizes->SetSpacing(6.0f);
+		const auto resize = [this](float by) {
+			if (selected_ >= 0) {
+				settings_.touchScale[selected_] = std::clamp(settings_.touchScale[selected_] + by, 0.5f, 2.0f);
+			}
+		};
+		sizes->Add(new Choice("Más pequeño", new LinearLayoutParams(1.0f)))->OnClick.Add([resize](EventParams &) { resize(-0.1f); });
+		sizes->Add(new Choice("Más grande", new LinearLayoutParams(1.0f)))->OnClick.Add([resize](EventParams &) { resize(0.1f); });
+		bar->Add(new Choice("Volver al diseño original"))->OnClick.Add([this](EventParams &) {
+			for (int i = 0; i < TOUCH_BUTTONS; i++) {
+				settings_.touchPos[i][0] = TouchPlaces(settings_.system)[i].x;
+				settings_.touchPos[i][1] = TouchPlaces(settings_.system)[i].y;
+				settings_.touchScale[i] = 1.0f;
+			}
+		});
+		bar->Add(new Choice("Listo"))->OnClick.Add([this](EventParams &) { FinishEdit(); });
+	}
+
+	bool EditTouch(const TouchInput &touch) {
+		if (touch.flags & (TouchInputFlags::RELEASE_ALL | TouchInputFlags::CANCEL)) {
+			dragging_ = false;
+			return UIScreen::touch(touch);
+		}
+		if (touch.flags & TouchInputFlags::DOWN) {
+			// Los botones del juego mandan sobre la barra, por si alguno ha quedado debajo.
+			const int button = Hit(touch.x, touch.y);
+			if (button >= 0 && button != TB_MENU && OnButton(touch.x, touch.y)) {
+				selected_ = button;
+				dragging_ = true;
+				finger_ = touch.id;
+				grabX_ = touch.x - BoundsOf(button).centerX();
+				grabY_ = touch.y - BoundsOf(button).centerY();
+				return true;
+			}
+		}
+		if (dragging_ && touch.id == finger_) {
+			if (touch.flags & TouchInputFlags::MOVE) {
+				settings_.touchPos[selected_][0] = std::clamp((touch.x - grabX_ - screen_.x) / screen_.w, 0.02f, 0.98f);
+				settings_.touchPos[selected_][1] = std::clamp((touch.y - grabY_ - screen_.y) / screen_.h, 0.02f, 0.98f);
+			}
+			if (touch.flags & TouchInputFlags::UP) {
+				dragging_ = false;
+			}
+			return true;
+		}
+		return UIScreen::touch(touch);
 	}
 
 	void Send() {
@@ -1047,7 +1161,7 @@ private:
 	}
 
 	void DrawTouch(UIContext &dc) {
-		const float opacity = settings_.touchOpacity;
+		const float opacity = editing_ ? 1.0f : settings_.touchOpacity;  // Editando se tienen que ver bien.
 		const auto shade = [opacity](bool on) { return colorAlpha(0xFFFFFF, std::min(1.0f, opacity * (on ? 1.0f : 0.55f))); };
 		const auto on = [this](int id) { return (shown_ & Bit(id)) != 0; };
 		dc.Begin();
@@ -1063,9 +1177,15 @@ private:
 			const Bounds b = BoundsOf(label.button);
 			dc.FillRoundRect(UI::Drawable(colorAlpha(on(label.id) ? 0xFFFFFF : 0x808080, opacity * 0.6f)), b, b.h * 0.4f);
 		}
+		if (editing_ && selected_ >= 0) {
+			const Bounds chosen = BoundsOf(selected_).Expand(4.0f);
+			dc.FillRoundRect(UI::Drawable(colorAlpha(0x6BD98F, 0.35f)), chosen, 8.0f);
+		}
 		const Bounds menu = BoundsOf(TB_MENU);
-		dc.FillRoundRect(UI::Drawable(colorAlpha(0x000000, 0.35f)), menu, menu.h * 0.4f);
-		Picture(dc, "I_HAMBURGER", menu.centerX(), menu.centerY(), menu.h * 0.55f, shade(true));
+		if (!editing_) {
+			dc.FillRoundRect(UI::Drawable(colorAlpha(0x000000, 0.35f)), menu, menu.h * 0.4f);
+			Picture(dc, "I_HAMBURGER", menu.centerX(), menu.centerY(), menu.h * 0.55f, shade(true));
+		}
 
 		const Bounds dpad = BoundsOf(TB_DPAD);
 		static const struct { int id; float dx, dy, angle; } arrows[] = {
@@ -1123,7 +1243,7 @@ private:
 		dc.Flush();
 	}
 
-	const CoreSettings settings_;
+	CoreSettings settings_;
 	Core core_;
 	Bounds screen_{ 0.0f, 0.0f, 1.0f, 1.0f };
 	Bounds lower_{ 0.0f, 0.0f, 0.0f, 0.0f };
@@ -1134,6 +1254,11 @@ private:
 
 	bool menu_ = false;
 	bool failed_ = false;
+	bool editing_ = false;
+	int selected_ = -1;     // El botón que se está moviendo.
+	bool dragging_ = false;
+	float grabX_ = 0.0f, grabY_ = 0.0f;
+	int finger_ = 0;
 	bool usingPad_ = false;
 	std::string notice_;
 	double noticeUntil_ = 0.0;

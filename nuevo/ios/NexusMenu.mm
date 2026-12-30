@@ -77,6 +77,13 @@ static std::string FromJS(id value) {
 	Nexus::SetMenuListener([](bool visible) {
 		dispatch_async(dispatch_get_main_queue(), ^{ [[NexusMenu shared] show:visible]; });
 	});
+	Nexus::SetTouchListener([](const std::string &json) {
+		NSString *text = ToNS(json);
+		dispatch_async(dispatch_get_main_queue(), ^{
+			NexusMenu *menu = [NexusMenu shared];
+			[menu run:[NSString stringWithFormat:@"Nexus.touch(%@)", [menu literal:text]]];
+		});
+	});
 }
 
 - (void)show:(BOOL)visible {

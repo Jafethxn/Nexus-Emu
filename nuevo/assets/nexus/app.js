@@ -7,7 +7,7 @@ const LOOK={h:140,s:56,k:72,veil:45,refl:true,grid:false,tint:false};
 const mk=(id,name,c)=>({id,name,c,fav:[],cols:{},saves:{},look:{...LOOK}});
 let S={cur:'p1',intro:true,snd:true,uiv:60,
  pr:[Object.assign(mk('p1','Jugador 1','#a9d18e'),{fav:['faro','turbo','tinta','pulso','deriva','isla'],cols:{'Para viajes':['tinta','ultima','mono'],'Con amigos':['turbo','pulso']},saves:{faro:'Guardado hace 2 horas',turbo:'Guardado ayer',pulso:'Guardado el domingo'}}),mk('p2','Invitado','#8fb8de')],
- pad:'ps5',map:{},vib:true,vibp:80,touch:{},g:{res:'2x',fil:'Suave',asp:'Original',fps:false,skip:false,smooth:true},sys:{auto:true,resume:true,awake:true},a:{vol:100,mute:false},n:{on:false,nick:'Jugador'}};
+ pad:'ps5',map:{},vib:true,vibp:80,touch:{},g:{res:'2x',fil:'Suave',asp:'Original',fps:false,skip:false,smooth:true},sys:{caps:true,auto:true,resume:true,awake:true},a:{vol:100,mute:false},n:{on:false,nick:'Jugador'}};
 try{const o=JSON.parse(localStorage.nexus1);if(o&&o.pr)S={...S,...o}}catch{}
 let saveT;const save=()=>{clearTimeout(saveT);saveT=setTimeout(()=>{const j=JSON.stringify(S);try{localStorage.nexus1=j}catch{}host({t:'state',data:j})},150)};
 const me=()=>S.pr.find(p=>p.id===S.cur)||S.pr[0];
@@ -19,11 +19,25 @@ const drop=k=>{if(urls[k])URL.revokeObjectURL(urls[k].u);delete urls[k]};
 const put=async(k,b)=>{mem[k]=b;drop(k);urls[k]={u:URL.createObjectURL(b),v:b.type.startsWith('video')};if(db)await tx('readwrite',o=>o.put(b,k))};
 const del=async k=>{drop(k);delete mem[k];if(db)await tx('readwrite',o=>o.delete(k))};
 const loadAll=async()=>{await dbReady;if(!db)return;const ks=await tx('readonly',o=>o.getAllKeys())||[];for(const k of ks){const b=await tx('readonly',o=>o.get(k));if(b)urls[k]={u:URL.createObjectURL(b),v:b.type.startsWith('video')}}};
+let markLoaded;const loaded=new Promise(r=>markLoaded=r);
 const media=k=>{const m=urls[k];return m?(m.v?`<video src="${m.u}" autoplay loop muted playsinline></video>`:`<img src="${m.u}" alt="">`):''};
 let fileCb;const pick=(accept,cb)=>{const f=$('#file');f.multiple=false;f.accept=accept;f.value='';fileCb=cb;f.click()};
-$('#file').onchange=e=>{const f=e.target.files[0];if(!f)return;if(!fileCb){const fs=[...e.target.files];e.target.multiple=false;return demoAdd(fs)}if(!/^(image|video)\//.test(f.type))return toast('Ese archivo no es una imagen ni un video');if(f.size>60e6)return toast('Pesa demasiado. Elige uno de menos de 60 MB');fileCb(f)};
+$('#file').onchange=e=>{const f=e.target.files[0];if(!f)return;if(!fileCb){const fs=[...e.target.files];e.target.multiple=false;return demoAdd(fs)}if(!e.target.accept.startsWith('audio')&&!/^(image|video)\//.test(f.type))return toast('Ese archivo no es una imagen ni un video');if(f.size>60e6)return toast('Pesa demasiado. Elige uno de menos de 60 MB');fileCb(f)};
 /* ---------- Sonido ---------- */
 let ac;const tone=(f,t=0,d=.08,v=.05,type='sine')=>{if(!S.snd)return;try{ac??=new (window.AudioContext||webkitAudioContext)();if(ac.state==='suspended')ac.resume();const o=ac.createOscillator(),g=ac.createGain(),a=ac.currentTime+t;o.type=type;o.frequency.value=f;g.gain.setValueAtTime(0,a);g.gain.linearRampToValueAtTime(v*S.uiv/60,a+.012);g.gain.exponentialRampToValueAtTime(.0001,a+d);o.connect(g).connect(ac.destination);o.start(a);o.stop(a+d+.02)}catch{}};
+// La canción del menú, una por perfil. En el iPhone el volumen de <audio> no se puede tocar, así que pasa por WebAudio.
+let song,songGain,songOn=true,songKey='';
+const songVol=()=>(me().look.mv??50)/100;
+const music=()=>{const m=urls['mus:'+S.cur],want=m&&songOn&&!document.hidden&&$('#intro').hidden&&songVol()>0;
+ if(!want){song?.pause();if(!m&&song){song.removeAttribute('src');songKey=''}return}
+ if(!song){song=new Audio();song.loop=true;song.onerror=()=>{if(songKey)toast('Esa canción no se puede abrir. Prueba con un .mp3 o un .m4a')};
+  try{ac??=new (window.AudioContext||webkitAudioContext)();songGain=ac.createGain();ac.createMediaElementSource(song).connect(songGain).connect(ac.destination)}catch{songGain=null}}
+ if(songKey!==m.u){songKey=m.u;song.src=m.u}
+ if(ac?.state==='suspended')ac.resume();
+ if(songGain){const t=ac.currentTime;songGain.gain.cancelScheduledValues(t);songGain.gain.setValueAtTime(songGain.gain.value,t);songGain.gain.linearRampToValueAtTime(songVol(),t+.4)}else song.volume=songVol();
+ if(song.paused)song.play().catch(()=>{})};
+document.addEventListener('visibilitychange',music);document.addEventListener('pointerdown',()=>{if(song?.paused||ac?.state==='suspended'||!song)music()});
+new MutationObserver(music).observe($('#intro'),{attributes:true,attributeFilter:['hidden']});
 const tick=()=>tone(620,0,.05,.025),okS=()=>{tone(520);tone(780,.07,.12)},chime=()=>[[196,.3,1.6],[293.7,.7,1.5],[392,1.1,1.4],[587.3,1.5,1.5],[784,1.75,1.6]].forEach(([f,t,d])=>tone(f,t,d,.05,'triangle'));
 let toastT;const toast=(m,ms=Math.max(2600,m.length*70))=>{const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toastT);if(ms<1e6)toastT=setTimeout(()=>t.classList.remove('on'),ms)};
 /* ---------- Aspecto ---------- */
@@ -41,8 +55,21 @@ const av=(p,z=34)=>`<span class="av" style="--c:${p.c};--z:${z}">${media('av:'+p
 /* ---------- Portadas ---------- */
 const BG={psp:'linear-gradient(#2c4a3a,#0c1612)',vita:'linear-gradient(#1c4d8c,#0b1a30)',ps1:'linear-gradient(#5b5f66,#17191c)',nes:'linear-gradient(#7d2a27,#1d0c0b)',snes:'linear-gradient(#4f4680,#15121f)',gb:'linear-gradient(#4c632e,#131a0b)',gba:'linear-gradient(#37377d,#0f0f22)',nds:'linear-gradient(#46545e,#12171a)'};
 const pic=g=>g.a||(g.icon?`url('${g.icon}'),${BG[g.c]}`:BG[g.c]);
-const cover=g=>{const m=media('cv:'+g.id),st=`<span class="strip" style="background:${CON[g.c].c}">${CON[g.c].n}</span>`,t=esc(g.t);if(m)return st+`<span class="art full">${m}</span>`;if(g.icon&&!g.a)return st+`<span class="art full" style="background-image:url('${g.art}'),url('${g.icon}')"><b>${t}</b></span>`;return st+`<span class="art" style="--tc:${g.tc||'#fff'};background-image:${pic(g).replace(/"/g,"'")}"><b>${t}</b></span>`};
-const thumb=g=>urls['cv:'+g.id]&&!urls['cv:'+g.id].v?`url('${urls['cv:'+g.id].u}')`:pic(g).replace(/"/g,"'");
+// Las carátulas salen de la colección pública de libretro, la misma que usa RetroArch, y se quedan guardadas.
+const CAPS={nes:['Nintendo_-_Nintendo_Entertainment_System'],snes:['Nintendo_-_Super_Nintendo_Entertainment_System'],gb:['Nintendo_-_Game_Boy_Color','Nintendo_-_Game_Boy'],gba:['Nintendo_-_Game_Boy_Advance'],nds:['Nintendo_-_Nintendo_DS'],ps1:['Sony_-_PlayStation']};
+const capNames=g=>{const raw=g.id.split('/').pop().replace(/\.[^.]+$/,'').replace(/[&*/:`<>?\\|"]/g,'_').trim(),base=raw.replace(/\s*[([][^)\]]*[)\]]/g,'').trim();
+ const eu=/europe|pal|spain|\(e\)|sces|sles/i.test(raw),jp=/japan|ntsc-j|\(j\)|slps|scps/i.test(raw),r=['USA','Europe','USA, Europe','World','Japan, USA','Japan','Spain'];if(eu)r.unshift('Europe');if(jp)r.unshift('Japan');
+ return base?[...new Set([raw,...r.map(x=>`${base} (${x})`),`${base} (Europe) (En,Fr,De,Es,It)`,`${base} (USA) (En,Fr,Es)`])]:[raw]};
+const capTried=new Set();let capBusy=false;
+const findCaps=async()=>{if(!NATIVE||capBusy||S.sys.caps===false)return;capBusy=true;await loaded;
+ try{for(const g of [...games]){const id=g.id;if(!CAPS[g.c]||urls['cv:'+id]||urls['auto:'+id]||capTried.has(id))continue;
+  search:for(const n of capNames(g))for(const repo of CAPS[g.c]){const get=f=>fetch(`https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeURIComponent(f)}`);let r=await get(n+'.png');if(!r.ok)continue;
+   let b=await r.blob();if(b.size<300){r=await get((await b.text()).trim());if(!r.ok)continue;b=await r.blob()}   // Algunas solo dicen el nombre de otra.
+   if(b.type!=='image/png')b=new Blob([b],{type:'image/png'});await put('auto:'+id,b);fill(true);break search}
+  capTried.add(id)}}catch{/* Sin internet: se intenta otra vez la próxima vez. */}capBusy=false};
+const fit=i=>{const w=i.naturalWidth/i.naturalHeight>.9;i.parentNode.classList.toggle('wide',w);if(w)i.parentNode.style.setProperty('--cap',`url('${i.src}')`)};
+const cover=g=>{const st=`<span class="strip" style="background:${CON[g.c].c}">${CON[g.c].n}</span>`,t=esc(g.t),m=media('cv:'+g.id),a=!m&&urls['auto:'+g.id];if(m)return st+`<span class="art full">${m}</span>`;if(a)return st+`<span class="art full"><img src="${a.u}" alt="" onload="fit(this)"></span>`;if(g.icon&&!g.a)return st+`<span class="art full" style="background-image:url('${g.art}'),url('${g.icon}')"><b>${t}</b></span>`;return st+`<span class="art" style="--tc:${g.tc||'#fff'};background-image:${pic(g).replace(/"/g,"'")}"><b>${t}</b></span>`};
+const thumb=g=>{const m=urls['cv:'+g.id]||urls['auto:'+g.id];return m&&!m.v?`url('${m.u}')`:pic(g).replace(/"/g,"'")};
 /* ---------- Pestañas y carrusel ---------- */
 let games=NATIVE?[]:GAMES,tab='fav',col=null,list=[],sel=0,nin='';   // nin: la consola elegida en la pestaña Nintendo, o todas
 const tabOf=c=>NIN.includes(c)?'nin':c;
@@ -84,7 +111,7 @@ const guess=n=>/\.nes$/i.test(n)?'nes':/\.s[fm]c$/i.test(n)?'snes':/\.gbc?$/i.te
 const demoAdd=fs=>{let last,bad;for(const f of fs){const c=guess(f.name);if(!c){bad=f.name;continue}last={id:'nuevo'+Date.now()+f.name,t:f.name.replace(/\.[^.]+$/,''),c,code:'Vista previa',gb:size(f.size)};games=[...games,last]}if(last){nin='';setTab(tabOf(last.c));go(list.indexOf(last),true);toast('Juego añadido a '+CON[last.c].n)}else if(bad)toast(bad+' no es un juego que Nexus Emu reconozca')};
 const search=()=>{open('Buscar',`<div style="padding:10px 0"><input type="text" id="q" placeholder="Nombre del juego" aria-label="Nombre del juego"></div><div id="res"></div>`);const f=()=>{const n=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase(),r=games.filter(g=>n(g.t).includes(n($('#q').value)));$('#res').innerHTML=r.map(g=>`<button class="item" data-goto="${esc(g.id)}">${I(g.c)}<span>${esc(g.t)}<small>${CON[g.c].n}</small></span></button>`).join('')||'<p style="padding:10px 0">No hay ningún juego con ese nombre.</p>'};$('#q').oninput=f;$('#q').onkeydown=e=>{if(e.key!=='Escape')e.stopPropagation()};f();$('#q').focus()};
 const setTab=k=>{if(k==='set')return openSet();$('#set').hidden=true;$('#home').hidden=false;tab=k;drawTabs();fill()};
-const swap=id=>{S.cur=id;save();look();drawTabs();fill();okS();toast('Hola, '+me().name)};
+const swap=id=>{S.cur=id;save();music();look();drawTabs();fill();okS();toast('Hola, '+me().name)};
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
  if(d.tab){tick();setTab(d.tab)}else if(d.i!==undefined){+d.i===sel?play():go(+d.i)}
  else if(d.col){col=d.col;fill()}else if(d.nin!==undefined){nin=d.nin;fill()}else if('newcol' in d)newCol();else if('vita' in d)vita();else if('add' in d)addGame();
@@ -99,11 +126,11 @@ $('#me').onclick=profiles;$('#find').onclick=search;$('#add').onclick=addGame;$(
 const clock=()=>{const d=new Date(),h=d.getHours();$('#clock').textContent=(S.sys.h24?String(h).padStart(2,'0'):h%12||12)+':'+String(d.getMinutes()).padStart(2,'0')};clock();setInterval(clock,5000);
 const bat=v=>$('#bat').innerHTML=v==null?'':`<i style="--p:${v}%"></i>${v}%`;
 navigator.getBattery?.().then(b=>{const f=()=>bat(Math.round(b.level*100));f();b.onlevelchange=f}).catch(()=>{});
-let files=[],fresh=null;   // tras importar: el error, o '' si fue bien
-window.Nexus={setBattery:bat,busy:m=>toast(m,1e9),imported:e=>{fresh=e},setState(j){try{const o=JSON.parse(j);if(o.pr?.length)S={...S,...o};clock();look();drawTabs();fill()}catch{}},
- setLibrary(j){const o=JSON.parse(j),old=new Set(games.map(g=>g.id));files=o.files||[];games=o.games.map(g=>({...g,gb:size(g.bytes),icon:g.pic?'icono/'+encodeURIComponent(g.id):'',art:'fondo/'+encodeURIComponent(g.id)})).sort((a,b)=>a.t.localeCompare(b.t,'es'));for(const p of S.pr)p.saves=Object.fromEntries(Object.entries(o.saves[p.id]||{}).map(([k,t])=>[k,ago(t)]));const no=!me().fav.some(f=>games.some(g=>g.id===f));if(no&&tab==='fav'&&games.length){tab=tabOf(games[0].c);drawTabs()}fill(true);hints();if(!$('#set').hidden)drawSet();
+let files=[],crash='',fresh=null;   // tras importar: el error, o '' si fue bien
+window.Nexus={setBattery:bat,busy:m=>toast(m,1e9),touch(j){const o=JSON.parse(j),t=S.touch[o.c]??={size:100,op:75,pos:{}};t.pos=o.pos;save();if(!$('#set').hidden)drawSet()},imported:e=>{fresh=e},setState(j){try{const o=JSON.parse(j);if(o.pr?.length)S={...S,...o,sys:{caps:true,...o.sys}};clock();look();drawTabs();fill()}catch{}},
+ setLibrary(j){const o=JSON.parse(j),old=new Set(games.map(g=>g.id));files=o.files||[];crash=o.crash||'';games=o.games.map(g=>({...g,gb:size(g.bytes),icon:g.pic?'icono/'+encodeURIComponent(g.id):'',art:'fondo/'+encodeURIComponent(g.id)})).sort((a,b)=>a.t.localeCompare(b.t,'es'));for(const p of S.pr)p.saves=Object.fromEntries(Object.entries(o.saves[p.id]||{}).map(([k,t])=>[k,ago(t)]));const no=!me().fav.some(f=>games.some(g=>g.id===f));if(no&&tab==='fav'&&games.length){tab=tabOf(games[0].c);drawTabs()}fill(true);hints();if(!$('#set').hidden)drawSet();findCaps();
   if(fresh!=null){const n=games.filter(g=>!old.has(g.id)),e=fresh;fresh=null;if(n.length){if($('#dlg').open)close();nin='';setTab(tabOf(n[0].c));go(list.findIndex(g=>g.id===n[0].id),true);toast(e||(n.length>1?n.length+' juegos añadidos':'Añadido a '+CON[n[0].c].n))}else toast(e||'No se encontró ningún juego en ese archivo')}},
- visible(v){document.querySelectorAll('video').forEach(x=>v?x.play().catch(()=>{}):x.pause());root.classList.toggle('away',!v)},
+ visible(v){songOn=v;music();document.querySelectorAll('video').forEach(x=>v?x.play().catch(()=>{}):x.pause());root.classList.toggle('away',!v)},
  start(){boot()}};
 /* ---------- Animación de entrada ---------- */
 let turned=false;const shell=m=>{if(parent!==window)parent.postMessage('nx:'+m,'*')};addEventListener('message',e=>{if(e.source===parent&&e.data?.nx==='safe'){turned=e.data.on;root.classList.toggle('turned',turned);root.style.setProperty('--sl',e.data.l+'px');root.style.setProperty('--sr',e.data.r+'px')}});shell('ready');

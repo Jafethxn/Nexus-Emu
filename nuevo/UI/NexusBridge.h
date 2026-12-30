@@ -4,10 +4,12 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "Common/File/Path.h"
 
 class ScreenManager;
+struct TouchControlConfig;
 struct KeyInput;
 
 namespace Nexus {
@@ -39,6 +41,20 @@ std::string ImportFile(const Path &file);
 void Boot(const std::string &gameId, const std::string &profile);
 bool DeleteSaves(const std::string &gameId, const std::string &profile);
 bool DeleteGame(const std::string &gameId);
+
+// Hay un juego abierto que no es de PSP.
+bool CorePlaying();
+void SetCorePlaying(bool playing);
+
+// Dónde ha dejado el jugador los botones, editándolos en medio de una partida. El menú lo guarda con lo demás.
+struct TouchEdit {
+	std::string console;
+	struct Button { std::string name; float x, y, scale; };
+	std::vector<Button> buttons;
+};
+void SetTouchListener(std::function<void(const std::string &json)> listener);
+void TouchEdited(const TouchEdit &edit);
+void PSPTouchEdited(const TouchControlConfig &config);
 
 // Cambia el botón según lo elegido en Ajustes > Mandos > Botones.
 void RemapKey(KeyInput *key);

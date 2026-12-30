@@ -41,6 +41,7 @@ struct CoreSettings {
 	float touchOpacity = 0.75f;
 	// Centro de cada botón, de 0 a 1. En el orden de TouchPlaces.
 	float touchPos[TOUCH_BUTTONS][2]{};
+	float touchScale[TOUCH_BUTTONS]{ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
 };
 
 Screen *CreateCoreScreen(const CoreSettings &settings);

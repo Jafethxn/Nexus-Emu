@@ -3,6 +3,10 @@
 
 #include <algorithm>
 #include <atomic>
+#if !PPSSPP_PLATFORM(IOS)
+#include <signal.h>
+#include <unistd.h>
+#endif
 #include <cstdlib>
 #include <future>
 #include <map>
@@ -37,6 +41,7 @@
 #include "UI/GameInfoCache.h"
 #include "UI/NexusBridge.h"
 #include "UI/NexusCore.h"
+#include "UI/NexusReport.h"
 
 namespace Nexus {
 
@@ -92,6 +97,7 @@ void Init() {
 	}
 	g_base = g_Config.memStickDirectory;
 	File::CreateFullPath(GamesDir());
+	ReportInit(g_base);
 
 	std::string state, profile;
 	if (File::ReadTextFileToString(StateFile(), &state)) {
@@ -124,6 +130,9 @@ void RunOnUI(std::function<void()> func) {
 
 #if !PPSSPP_PLATFORM(IOS)
 // Para probar sin iPhone: NEXUS_TEST="espera:orden:juego:perfil;..." con la espera en fotogramas.
+}
+void NativeMix(int16_t *outStereo, int numFrames, int sampleRateHz, void *userdata);
+namespace Nexus {
 static void RunTest() {
 	static int frame = 0;
 	static std::vector<std::string> steps;
@@ -173,6 +182,39 @@ static void RunTest() {
 		} else if (part[1] == "shot") {
 			// Con otra herramienta, para ver lo mismo que en pantalla.
 			system(("import -window root " + part[2]).c_str());
+		} else if (part[1] == "drag") {
+			// drag:x1:y1:x2:y2
+			for (int i = 0; i < 3; i++) {
+				TouchInput touch{};
+				touch.id = 1;
+				touch.x = (float)atof(part[i ? 4 : 2].c_str()) * g_display.dp_xres;
+				touch.y = (float)atof(part[i ? 5 : 3].c_str()) * g_display.dp_yres;
+				touch.flags = i == 0 ? TouchInputFlags::DOWN : i == 1 ? TouchInputFlags::MOVE : TouchInputFlags::UP;
+				NativeTouch(touch);
+			}
+		} else if (part[1] == "rec") {
+			// Pide el sonido como lo haría un iPhone, a su ritmo exacto.
+			std::thread([file = part[2]] {
+				FILE *out = fopen(file.c_str(), "wb");
+				int16_t block[512 * 2];
+				auto next = std::chrono::steady_clock::now();
+				while (out) {
+					NativeMix(block, 512, 44100, nullptr);
+					fwrite(block, 1, sizeof(block), out);
+					fflush(out);
+					next += std::chrono::nanoseconds(512 * 1000000000LL / 44100);
+					std::this_thread::sleep_until(next);
+				}
+			}).detach();
+		} else if (part[1] == "crash") {
+			kill(getpid(), atoi(part[2].c_str()));
+		} else if (part[1] == "aud0") {
+			System_AudioGetDebugStats(nullptr, 0);
+		} else if (part[1] == "aud") {
+			char stats[2048];
+			System_AudioGetDebugStats(stats, sizeof(stats));
+			System_AudioGetDebugStats(stats, sizeof(stats));  // Los totales van con una vuelta de retraso.
+			printf("%s\n", stats);
 		} else if (part[1] == "exit") {
 			System_ExitApp();
 		}
@@ -210,6 +252,9 @@ void Pump(ScreenManager *screenManager) {
 	const bool visible = !top || equals(top->tag(), "Main") || equals(top->tag(), "Logo");
 	if (visible != g_menuVisible) {
 		g_menuVisible = visible;
+		if (visible) {
+			ReportPlaying("");
+		}
 		if (g_listener) {
 			g_listener(visible);
 		}
@@ -246,6 +291,37 @@ void SetState(const std::string &state) {
 	const Path temp = g_base / "nexus.json.tmp";
 	if (File::WriteStringToFile(false, state, temp)) {
 		File::Rename(temp, StateFile());
+	}
+}
+
+static std::atomic<bool> g_corePlaying;
+static std::function<void(const std::string &)> g_touchListener;
+
+bool CorePlaying() { return g_corePlaying; }
+void SetCorePlaying(bool playing) { g_corePlaying = playing; }
+void SetTouchListener(std::function<void(const std::string &)> listener) { g_touchListener = std::move(listener); }
+
+void TouchEdited(const TouchEdit &edit) {
+	json::JsonWriter json;
+	json.begin();
+	json.writeString("c", edit.console);
+	json.pushDict("pos");
+	for (const auto &button : edit.buttons) {
+		json.pushArray(button.name);
+		json.writeFloat(std::round(button.x * 1000.0f) / 10.0f);
+		json.writeFloat(std::round(button.y * 1000.0f) / 10.0f);
+		json.writeFloat(std::round(button.scale * 100.0f));
+		json.pop();
+	}
+	json.pop();
+	json.end();
+#if !PPSSPP_PLATFORM(IOS)
+	if (getenv("NEXUS_TEST")) {
+		printf("NEXUS touch=%s\n", json.str().c_str());
+	}
+#endif
+	if (g_touchListener) {
+		g_touchListener(json.str());
 	}
 }
 
@@ -475,6 +551,7 @@ std::string LibraryJSON() {
 	// Todo lo que hay en la carpeta, para poder ver qué pasa si un juego no sale.
 	std::vector<File::FileInfo> all;
 	File::GetFilesInDir(GamesDir(), &all);
+	w.writeString("crash", ReportText());
 	w.pushArray("files");
 	for (const auto &file : all) {
 		w.pushDict();
@@ -692,19 +769,25 @@ bool DeleteSaves(const std::string &gameId, const std::string &profile) {
 // ---- Jugar ----
 
 // Donde haya puesto el jugador ese botón, o su sitio de siempre.
-static void TouchPosition(const json::JsonGet &positions, const char *name, float x, float y, float xy[2]) {
+static void TouchPosition(const json::JsonGet &positions, const char *name, float x, float y, float xy[3]) {
 	xy[0] = x;
 	xy[1] = y;
+	xy[2] = 1.0f;  // Su tamaño, aparte del general.
 	const JsonNode *pos = positions ? positions.getArray(name) : nullptr;
 	if (pos) {
 		int i = 0;
 		for (const JsonNode *value : pos->value) {
-			if (i < 2 && value->value.getTag() == JSON_NUMBER) {
-				xy[i++] = std::clamp((float)value->value.toNumber() / 100.0f, 0.02f, 0.98f);
+			if (i < 3 && value->value.getTag() == JSON_NUMBER) {
+				const float number = (float)value->value.toNumber() / 100.0f;
+				xy[i] = i < 2 ? std::clamp(number, 0.02f, 0.98f) : std::clamp(number, 0.5f, 2.0f);
+				i++;
 			}
 		}
 	}
 }
+
+static constexpr float PSP_SCALE = 1.15f;
+static float g_pspTouchSize = 1.0f;
 
 static void ApplyTouch(const json::JsonGet &touch) {
 	TouchControlConfig &config = g_Config.GetTouchControlsConfig(DeviceOrientation::Landscape);
@@ -719,14 +802,32 @@ static void ApplyTouch(const json::JsonGet &touch) {
 		{ "ls", &config.touchAnalogStick, 0.09f, 0.82f }, { "se", &config.touchSelectKey, 0.66f, 0.94f }, { "st", &config.touchStartKey, 0.74f, 0.94f },
 	};
 	for (const auto &[name, button, x, y] : buttons) {
-		button->scale = 1.15f * size;
 		button->x = x;
 		button->y = y;
-		float xy[2];
+		float xy[3];
 		TouchPosition(positions, name, x, y, xy);
 		button->x = xy[0];
 		button->y = xy[1];
+		button->scale = PSP_SCALE * size * xy[2];
 	}
+	g_pspTouchSize = size;
+}
+
+// El editor de PPSSPP, el que sale en la pausa de PSP.
+void PSPTouchEdited(const TouchControlConfig &config) {
+	if (!g_enabled) {
+		return;
+	}
+	TouchEdit edit;
+	edit.console = "psp";
+	const std::pair<const char *, const ConfigTouchPos *> buttons[] = {
+		{ "l", &config.touchLKey }, { "r", &config.touchRKey }, { "dp", &config.touchDpad }, { "bt", &config.touchActionButtonCenter },
+		{ "ls", &config.touchAnalogStick }, { "se", &config.touchSelectKey }, { "st", &config.touchStartKey },
+	};
+	for (const auto &[name, pos] : buttons) {
+		edit.buttons.push_back({ name, pos->x, pos->y, pos->scale / (PSP_SCALE * g_pspTouchSize) });
+	}
+	TouchEdited(edit);
 }
 
 // Las demás consolas no pasan por la configuración de PPSSPP: tienen su propia pantalla.
@@ -795,7 +896,11 @@ static CoreSettings CoreSettingsFor(const System *system, const char *console, c
 	}
 	const TouchPlace *places = TouchPlaces(system);
 	for (int i = 0; i < TOUCH_BUTTONS; i++) {
-		TouchPosition(positions, places[i].name, places[i].x, places[i].y, core.touchPos[i]);
+		float place[3];
+		TouchPosition(positions, places[i].name, places[i].x, places[i].y, place);
+		core.touchPos[i][0] = place[0];
+		core.touchPos[i][1] = place[1];
+		core.touchScale[i] = place[2];
 	}
 	return core;
 }
@@ -859,6 +964,7 @@ void Boot(const std::string &gameId, const std::string &profile) {
 			g_openCore = [settings = CoreSettingsFor(system, console, path, profile)](ScreenManager *manager) { manager->push(CreateCoreScreen(settings)); };
 			return;
 		}
+		ReportPlaying("psp: " + path.GetFilename());
 		ApplySettings();
 		System_PostUIMessage(UIMessage::REQUEST_GAME_BOOT, path.ToString());
 	});
