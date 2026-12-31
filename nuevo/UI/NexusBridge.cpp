@@ -46,6 +46,8 @@
 #include "UI/GameInfoCache.h"
 #include "UI/NexusBridge.h"
 #include "UI/NexusGlass.h"
+#include "UI/NexusLogros.h"
+#include "Core/RetroAchievements.h"
 
 #include "zlib.h"
 #include "UI/NexusCore.h"
@@ -215,6 +217,18 @@ void RunOnUI(std::function<void()> func) {
 }
 
 #if !PPSSPP_PLATFORM(IOS)
+// Cada perfil entra con su cuenta de RetroAchievements.
+void Nexus::LogrosProfile(const std::string &profile) {
+	if (ValidProfile(profile)) {
+#if !PPSSPP_PLATFORM(IOS)
+		if (getenv("NEXUS_RA")) {
+			g_Config.sAchievementsHost = getenv("NEXUS_RA");  // Un servidor de prueba.
+		}
+#endif
+		Achievements::SetAccount(profile, g_base / (".logros_" + profile));
+	}
+}
+
 // Para probar sin iPhone: NEXUS_TEST="espera:orden:juego:perfil;..." con la espera en fotogramas.
 }
 void NativeMix(int16_t *outStereo, int numFrames, int sampleRateHz, void *userdata);
@@ -254,6 +268,14 @@ static void RunTest() {
 			System_PostUIMessage(UIMessage::REQUEST_GAME_STOP);
 		} else if (part[1] == "mod") {
 			printf("NEXUS mod='%s'\n", ImportMod(Path(part[2]), part[3]).c_str());
+		} else if (part[1] == "ra") {
+			if (part.size() > 3) {
+				LogrosProfile("p1");
+				LogrosLogin(part[2], part[3]);
+			} else if (part.size() > 2) {
+				LogrosProfile(part[2]);
+			}
+			printf("NEXUS ra=%s\n", LogrosJSON().c_str());
 		} else if (part[1] == "act") {
 			PauseAction(part[2], part.size() > 3 ? atoi(part[3].c_str()) : 0);
 		} else if (part[1] == "psperr") {
@@ -272,6 +294,8 @@ static void RunTest() {
 				PadConnected("DualSense");
 			}
 			NativeKey(KeyInput(DEVICE_ID_PAD_0, (InputKeyCode)atoi(part[2].c_str()), part[1] == "pad" ? KeyInputFlags::DOWN : KeyInputFlags::UP));
+		} else if (part[1] == "padname") {
+			PadConnected(part[2]);
 		} else if (part[1] == "axis") {
 			AxisInput axis{};
 			axis.deviceId = DEVICE_ID_PAD_0;
@@ -506,6 +530,77 @@ void RemapKey(KeyInput *key) {
 
 // ---- Biblioteca ----
 
+// ---- Discos de Wii ----
+
+struct NintendoDisc {
+	enum { NO, WII, GAMECUBE } type = NO;
+	std::string code;  // Como RMGP01.
+};
+
+// El principio del archivo dice de qué es. Con WBFS, RVZ y los demás, la cabecera del disco va un poco más adentro.
+static NintendoDisc ReadNintendoDisc(const std::string &extension, const uint8_t *data, size_t size) {
+	NintendoDisc disc;
+	const auto word = [&](size_t at) { return at + 4 <= size ? (uint32_t)data[at] << 24 | data[at + 1] << 16 | data[at + 2] << 8 | data[at + 3] : 0u; };
+	size_t header = 0;
+	if (extension == ".wad") {
+		const uint32_t kind = word(4);
+		disc.type = word(0) == 0x20 && (kind == 0x49730000 || kind == 0x69620000) ? NintendoDisc::WII : NintendoDisc::NO;
+		return disc;
+	}
+	if (extension == ".dol") {
+		disc.type = word(0) == 0x100 ? NintendoDisc::WII : NintendoDisc::NO;  // Programas libres.
+		return disc;
+	}
+	if (word(0) == 0x57424653) {  // WBFS
+		header = 0x200;
+	} else if (word(0) == 0x52565A01 || word(0) == 0x57494101) {  // RVZ y WIA
+		header = 0x58;
+	} else if (word(0) == 0x4349534F && extension == ".ciso") {
+		header = 0x8000;
+	} else if (word(0) == 0x01C00BB1) {  // GCZ, comprimido: solo se sabe el tipo.
+		disc.type = word(4) == 0x01000000 ? NintendoDisc::WII : NintendoDisc::GAMECUBE;
+		return disc;
+	}
+	disc.type = word(header + 0x18) == 0x5D1C9EA3 ? NintendoDisc::WII : word(header + 0x1C) == 0xC2339F3D ? NintendoDisc::GAMECUBE : NintendoDisc::NO;
+	if (disc.type != NintendoDisc::NO) {
+		for (size_t i = header; i < header + 6; i++) {
+			if (isalnum(data[i])) {
+				disc.code += (char)data[i];
+			}
+		}
+	}
+	return disc;
+}
+
+static bool MayBeNintendoDisc(const std::string &extension) {
+	static const std::set<std::string> kinds = { ".iso", ".wbfs", ".rvz", ".wia", ".gcz", ".ciso", ".gcm", ".wad", ".dol" };
+	return kinds.count(extension) != 0;
+}
+
+static NintendoDisc NintendoDiscOf(const Path &path) {
+	const std::string extension = path.GetFileExtension();
+	if (!MayBeNintendoDisc(extension)) {
+		return {};
+	}
+	std::vector<uint8_t> data(0x8020);
+	FILE *file = File::OpenCFile(path, "rb");
+	const size_t size = file ? fread(data.data(), 1, data.size(), file) : 0;
+	if (file) {
+		fclose(file);
+	}
+	return ReadNintendoDisc(extension, data.data(), size);
+}
+
+// Cómo se suele coger el mando en cada juego. Si no está aquí, con Nunchuk, que es lo más normal.
+static int DefaultWiiMode(const std::string &code) {
+	static const std::map<std::string, int> modes = {
+		{ "SMN", WII_SIDEWAYS }, { "SUK", WII_SIDEWAYS }, { "R8P", WII_SIDEWAYS }, { "SF8", WII_SIDEWAYS }, { "RWL", WII_SIDEWAYS },
+		{ "RSP", WII_UPRIGHT }, { "RHA", WII_UPRIGHT }, { "RZT", WII_UPRIGHT }, { "RHD", WII_UPRIGHT }, { "SUP", WII_UPRIGHT },
+	};
+	const auto found = modes.find(code.substr(0, 3));
+	return found == modes.end() ? WII_NUNCHUK : found->second;
+}
+
 static const char *ConsoleOf(IdentifiedFileType type, const std::string &extension) {
 	switch (type) {
 	case IdentifiedFileType::PSP_ISO:
@@ -537,7 +632,7 @@ static const char *ConsoleOf(IdentifiedFileType type, const std::string &extensi
 
 static void FindGames(const Path &dir, int depth, std::vector<File::FileInfo> *out) {
 	std::vector<File::FileInfo> files;
-	File::GetFilesInDir(dir, &files, "iso:cso:chd:pbp:cue:bin:img:ccd:mds:mdf:nes:sfc:smc:z64:n64:v64:gb:gbc:gba:nds:");
+	File::GetFilesInDir(dir, &files, "iso:cso:chd:pbp:cue:bin:img:ccd:mds:mdf:nes:sfc:smc:z64:n64:v64:gb:gbc:gba:nds:wbfs:rvz:wia:gcz:ciso:wad:dol:");
 	std::set<std::string> sheets;  // Los archivos que describen un disco, sin la extensión.
 	for (const auto &file : files) {
 		const std::string extension = file.fullName.GetFileExtension();
@@ -582,6 +677,9 @@ static std::shared_ptr<GameInfo> InfoOf(const Path &path, GameInfoFlags flags) {
 
 // La consola de un juego, o nullptr si no lo es.
 static const char *ConsoleOfGame(const Path &path) {
+	if (const NintendoDisc disc = NintendoDiscOf(path); disc.type != NintendoDisc::NO) {
+		return disc.type == NintendoDisc::WII ? "wii" : nullptr;
+	}
 	const char *console = ConsoleOf(InfoOf(path, GameInfoFlags::FILE_TYPE)->fileType, path.GetFileExtension());
 	// PPSSPP no distingue los de PS1 por la carpeta, solo por el archivo de dentro.
 	const Path eboot = path / "EBOOT.PBP";
@@ -772,7 +870,7 @@ std::string LibraryJSON() {
 	}
 	// Lo que se copie suelto en la carpeta de la app desde Archivos.
 	std::vector<File::FileInfo> loose;
-	File::GetFilesInDir(g_base, &loose, "iso:cso:chd:pbp:nes:sfc:smc:z64:n64:v64:gb:gbc:gba:nds:");
+	File::GetFilesInDir(g_base, &loose, "iso:cso:chd:pbp:nes:sfc:smc:z64:n64:v64:gb:gbc:gba:nds:wbfs:rvz:wia:gcz:ciso:wad:dol:");
 	for (const auto &file : loose) {
 		if (!file.isDirectory) {
 			files.push_back(file);
@@ -801,11 +899,18 @@ std::string LibraryJSON() {
 			}
 			code = info->id;
 		}
+		const bool wii = equals(console, "wii");
+		if (wii) {
+			code = NintendoDiscOf(file.fullName).code;
+		}
 		w.pushDict();
 		w.writeString("id", key);
 		w.writeString("t", title);
 		w.writeString("c", console);
 		w.writeString("code", code);
+		if (wii) {
+			w.writeInt("wm", DefaultWiiMode(code));
+		}
 		w.writeBool("pic", equals(console, "psp") || pbp);
 		w.writeFloat("bytes", (double)info->GetSizeOnDiskInBytes());
 		w.pop();
@@ -1050,11 +1155,66 @@ static int ExtractDisc(const Path &archive, bool sevenZip) {
 	return 1;
 }
 
+// Los juegos de Wii ocupan gigas, así que se sacan a trozos. Lo mismo: cuántos, o -1.
+static int ExtractWii(const Path &archive, bool sevenZip) {
+	std::unique_ptr<VFSBackend> reader;
+	if (sevenZip) {
+		reader.reset(SevenZipFileReader::Create(archive, ""));
+	} else {
+		reader.reset(ZipFileReader::Create(archive, ""));
+	}
+	int count = 0;
+	bool failed = false;
+	std::function<void(const std::string &, int)> look = [&](const std::string &dir, int depth) {
+		std::vector<File::FileInfo> files;
+		if (!reader->GetFileListing(dir, &files, nullptr)) {
+			return;
+		}
+		for (const auto &file : files) {
+			const std::string inside = dir.empty() ? file.name : dir + "/" + file.name;
+			if (file.isDirectory) {
+				if (depth < 3) {
+					look(inside, depth + 1);
+				}
+				continue;
+			}
+			const std::string extension = Path(file.name).GetFileExtension();
+			if (startsWith(file.name, "._") || (!MayBeNintendoDisc(extension) && extension != ".wbf1")) {
+				continue;
+			}
+			if (extension != ".wbf1") {
+				VFSFileReference *reference = reader->GetFile(inside);
+				size_t size = 0, got = 0;
+				std::vector<uint8_t> data(0x8020);
+				if (VFSOpenFile *open = reference ? reader->OpenFileForRead(reference, &size) : nullptr) {
+					got = reader->Read(open, data.data(), std::min(size, data.size()));
+					reader->CloseFile(open);
+				}
+				if (reference) {
+					reader->ReleaseFile(reference);
+				}
+				if (ReadNintendoDisc(extension, data.data(), got).type != NintendoDisc::WII) {
+					continue;
+				}
+			}
+			if (ExtractOne(reader.get(), inside, extension[1] == 'w' && extension[2] == 'b' ? GamesDir() / file.name : UniquePath(GamesDir(), file.name))) {
+				count++;
+			} else {
+				failed = true;
+			}
+		}
+	};
+	if (reader) {
+		look("", 0);
+	}
+	return failed ? -1 : count;
+}
+
 std::string ImportFile(const Path &file) {
 	const std::string extension = file.GetFileExtension();
 	const std::string name = file.GetFilename();
 	static const std::set<std::string> games = { ".iso", ".cso", ".chd", ".pbp", ".cue", ".bin", ".img", ".ccd", ".sub", ".mds", ".mdf",
-		".nes", ".sfc", ".smc", ".z64", ".n64", ".v64", ".gb", ".gbc", ".gba", ".nds" };
+		".nes", ".sfc", ".smc", ".z64", ".n64", ".v64", ".gb", ".gbc", ".gba", ".nds", ".wbfs", ".wbf1", ".rvz", ".wia", ".gcz", ".ciso", ".gcm", ".wad", ".dol" };
 	const bool archive = extension == ".zip" || extension == ".7z";
 	if (extension == ".rar") {
 		return "Nexus Emu no abre archivos .rar. Descomprímelo en Archivos y añade el juego.";
@@ -1063,8 +1223,11 @@ std::string ImportFile(const Path &file) {
 		return name + " no es un juego que Nexus Emu reconozca.";
 	}
 	// El .cue nombra a su .bin, así que esos dos conservan el nombre.
-	static const std::set<std::string> parts = { ".cue", ".bin", ".img", ".ccd", ".sub", ".mds", ".mdf" };
+	static const std::set<std::string> parts = { ".cue", ".bin", ".img", ".ccd", ".sub", ".mds", ".mdf", ".wbfs", ".wbf1" };
 	const bool keepName = parts.count(extension) != 0;
+	if (NintendoDiscOf(file).type == NintendoDisc::GAMECUBE) {
+		return name + " es de GameCube, y de momento Nexus Emu no la emula.";
+	}
 	if (extension == ".iso" || extension == ".chd") {
 		const IdentifiedFileType type = InfoOf(file, GameInfoFlags::FILE_TYPE)->fileType;
 		if (type == IdentifiedFileType::PS2_ISO || type == IdentifiedFileType::PS3_ISO) {
@@ -1073,7 +1236,10 @@ std::string ImportFile(const Path &file) {
 	}
 	if (archive) {
 		// PPSSPP no conoce los cartuchos, así que esos se sacan aquí.
-		int found = ExtractCartridges(file, extension == ".7z");
+		int found = ExtractWii(file, extension == ".7z");
+		if (!found) {
+			found = ExtractCartridges(file, extension == ".7z");
+		}
 		if (!found) {
 			found = ExtractDisc(file, extension == ".7z");
 		}
@@ -1200,6 +1366,9 @@ std::string ImportMod(const Path &file, const std::string &gameId) {
 	}
 	const std::string extension = file.GetFileExtension(), name = file.GetFilename();
 	const char *console = ConsoleOfGame(game);
+	if (console && equals(console, "wii")) {
+		return "En Wii todavía no se pueden poner mods.";
+	}
 	const bool cartridge = console && FindSystem(console) && !equals(console, "ps1");
 	if (extension == ".ips" || extension == ".ups" || extension == ".bps") {
 		if (!cartridge) {
@@ -1437,8 +1606,25 @@ void PSPTouchEdited(const TouchControlConfig &config) {
 
 // Las demás consolas no pasan por la configuración de PPSSPP: tienen su propia pantalla.
 static void ApplyPSPMods(const std::string &gameId, const Path &game, const std::string &code);
-static CoreSettings CoreSettingsFor(const System *system, const char *console, const Path &game, const std::string &profile, const std::string &gameId) {
+static CoreSettings CoreSettingsFor(const System *system, const char *console, const Path &game, const std::string &profile, std::string gameId) {
 	CoreSettings core;
+	if (WiiMode(system) >= 0) {
+		// wii: { m: { juego: cómo se coge el mando }, t: { manera: si gira con el iPhone } }
+		int mode = DefaultWiiMode(NintendoDiscOf(game).code);
+		const std::string state = GetState();
+		json::JsonReader reader(state.data(), state.size());
+		if (reader.ok()) {
+			if (const json::JsonGet modes = ProfileConsole(reader, profile, "wii", "m")) {
+				mode = std::clamp(modes.getInt(gameId.c_str(), mode), 0, (int)WII_MODES - 1);
+			}
+			system = WiiSystem(mode);
+			console = SystemName(system);
+			const json::JsonGet tilt = ProfileConsole(reader, profile, "wii", "t");
+			core.tilt = tilt ? tilt.getBoolOr(console, mode == WII_SIDEWAYS) : mode == WII_SIDEWAYS;
+		}
+		// Los botones de un solo juego se guardan aparte para cada manera.
+		gameId += std::string("|") + SystemName(system);
+	}
 	core.system = system;
 	const auto discFile = [](const Path &path) {
 		if (File::IsDirectory(path)) {
@@ -1476,7 +1662,8 @@ static CoreSettings CoreSettingsFor(const System *system, const char *console, c
 	if (reader.ok()) {
 		const json::JsonGet root = reader.root();
 		if (const json::JsonGet g = root.getDict("g")) {
-			core.hires = atoi(g.getStringOr("res", "2x")) > 1;
+			core.scale = std::clamp(atoi(g.getStringOr("res", "2x")), 1, 4);
+			core.hires = core.scale > 1;
 			const std::string filter = g.getStringOr("fil", "Suave");
 			core.smooth = filter == "Suave";
 			core.scanlines = filter == "CRT";
@@ -1690,6 +1877,7 @@ void Boot(const std::string &gameId, const std::string &profile, int point) {
 			g_Config.UpdateIniLocation();
 			ReloadConfigInPlace();
 		}
+		LogrosProfile(profile);
 		PadStartGame();
 		const char *console = ConsoleOfGame(path);
 		ApplyRemap(profile, console && FindSystem(console) ? console : "psp");
@@ -1702,7 +1890,7 @@ void Boot(const std::string &gameId, const std::string &profile, int point) {
 			json::JsonReader reader(state.data(), state.size());
 			if (reader.ok()) {
 				Mods mods = ModsOf(reader.root(), gameId, path);
-				settings.patches = equals(console, "ps1") ? std::vector<Path>() : mods.patches;
+				settings.patches = equals(console, "ps1") || equals(console, "wii") ? std::vector<Path>() : mods.patches;
 				settings.cheats = mods.cheats;
 				tag = mods.tag;
 			}

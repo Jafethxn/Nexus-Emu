@@ -14,11 +14,16 @@ class Screen;
 namespace Nexus {
 
 struct System;  // Una consola.
-// Por el nombre que usa el menú: ps1, nes, snes, n64, gb, gba, nds. nullptr si no es de las de aquí.
+// Por el nombre que usa el menú: ps1, nes, snes, n64, gb, gba, nds y wii. nullptr si no es de las de aquí.
 const System *FindSystem(std::string_view name);
 const char *SystemFolder(const System *system);
+// La Wii tiene cuatro maneras de coger el mando, y cada una es una System con sus botones. -1 en las demás consolas.
+enum { WII_SIDEWAYS, WII_UPRIGHT, WII_NUNCHUK, WII_CLASSIC, WII_MODES };
+int WiiMode(const System *system);
+const System *WiiSystem(int mode);
+const char *SystemName(const System *system);
 
-constexpr int TOUCH_BUTTONS = 17;
+constexpr int TOUCH_BUTTONS = 22;
 // Los sitios de serie. En el orden de TouchButton, en NexusCore.cpp.
 struct TouchPlace { const char *name; float x, y; };
 const TouchPlace *TouchPlaces(const System *system, bool portrait);
@@ -41,6 +46,8 @@ struct CoreSettings {
 	std::vector<Path> patches;
 	std::vector<std::string> cheats;
 	Path biosDir;
+	int scale = 1;           // La resolución elegida, de 1 a 4. Por ahora solo la usa la Wii.
+	bool tilt = false;       // En Wii, girar el iPhone gira el mando.
 	bool hires = false;      // Doble resolución en los juegos 3D.
 	bool smooth = true;      // Suavizado al ampliar.
 	bool scanlines = false;  // El filtro CRT.

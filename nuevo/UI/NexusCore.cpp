@@ -41,7 +41,10 @@
 #include "UI/NexusCore.h"
 #include "UI/NexusGL.h"
 #include "UI/NexusPad.h"
+#include "Core/Config.h"
+#include "UI/BackgroundAudio.h"
 #include "UI/NexusGlass.h"
+#include "UI/NexusLogros.h"
 #include "UI/NexusPatch.h"
 #include "UI/NexusReport.h"
 
@@ -51,10 +54,13 @@ namespace Nexus {
 
 // ---- Las consolas ----
 
-enum TouchButton { TB_L1, TB_L2, TB_R1, TB_R2, TB_DPAD, TB_FACE, TB_LEFT, TB_RIGHT, TB_SELECT, TB_START, TB_X, TB_A, TB_B, TB_Y, TB_NA, TB_NB, TB_Z, TB_MENU, TB_COUNT };
+enum TouchButton { TB_L1, TB_L2, TB_R1, TB_R2, TB_DPAD, TB_FACE, TB_LEFT, TB_RIGHT, TB_SELECT, TB_START, TB_X, TB_A, TB_B, TB_Y, TB_NA, TB_NB, TB_Z, TB_ONE, TB_TWO, TB_C, TB_HOME, TB_SHAKE, TB_MENU, TB_COUNT };
 // TB_FACE no se ve: es el centro de A, B, X e Y mientras no se muevan por separado. Los nombres son los de libretro (en PS1, X es el triángulo).
 // En Nintendo 64 esos cuatro son los botones C, y TB_NA, TB_NB y TB_Z son A, B y Z.
 enum { C_UP = 16, C_RIGHT, C_DOWN, C_LEFT };  // Para el motor van en la palanca derecha.
+// Los botones del mando de Wii, en el orden de nexus_wii_input (motores/iridia).
+enum WiiButton { W_A, W_B, W_1, W_2, W_MINUS, W_PLUS, W_HOME, W_UP, W_DOWN, W_LEFT, W_RIGHT, W_C, W_Z, W_SHAKE, W_SHAKE_NUNCHUK, W_X, W_Y, W_L, W_R, W_ZL, W_ZR, W_HIDE };
+enum WiiAxis { WA_POINT_X, WA_POINT_Y, WA_LEFT_X, WA_LEFT_Y, WA_RIGHT_X, WA_RIGHT_Y, WA_ROLL, WA_PITCH, WA_COUNT };
 static constexpr uint32_t Bit(int id) { return 1u << id; }
 
 enum class Faces { SHAPES, FOUR, TWO, C };
@@ -72,6 +78,7 @@ struct System {
 	Options options;     // Lo que no esté aquí, como venga de serie.
 	TouchPlace places[TOUCH_BUTTONS];
 	bool gl = false;     // Dibuja con OpenGL.
+	int wii = -1;        // De WII_SIDEWAYS a WII_CLASSIC.
 };
 
 static constexpr uint32_t BASIC = Bit(TB_DPAD) | Bit(TB_FACE) | Bit(TB_A) | Bit(TB_B) | Bit(TB_SELECT) | Bit(TB_START);
@@ -81,7 +88,7 @@ static constexpr uint32_t FOUR_FACES = SHOULDERS | Bit(TB_X) | Bit(TB_Y);
 // Los sitios son los mismos que LAY en assets/nexus/ajustes.js.
 #define PLACES(l, r, dp, bt, y) { { "l", l, 0.08f }, { "l2", 0.185f, 0.08f }, { "r", r, 0.08f }, { "r2", 0.815f, 0.08f }, { "dp", dp, y }, \
 	{ "bt", bt, y }, { "ls", 0.09f, 0.82f }, { "rs", 0.91f, 0.82f }, { "se", 0.24f, 0.94f }, { "st", 0.76f, 0.94f }, \
-	{ "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0, 0 }, { "nb", 0, 0 }, { "z", 0, 0 } }
+	{ "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0, 0 }, { "nb", 0, 0 }, { "z", 0, 0 }, { "n1", 0, 0 }, { "n2", 0, 0 }, { "nc", 0, 0 }, { "ho", 0, 0 }, { "sh", 0, 0 } }
 
 static const System g_systems[] = {
 	{ "ps1", "PS1", "pcsx_rearmed_libretro", Bit(TB_NA) - 1, Faces::SHAPES, 4.0f / 3.0f, false, {
@@ -94,13 +101,17 @@ static const System g_systems[] = {
 		{ "mupen64plus-cpucore", "cached_interpreter" }, { "mupen64plus-rdp-plugin", "gliden64" }, { "mupen64plus-rsp-plugin", "hle" }, { "mupen64plus-ThreadedRenderer", "False" },
 		{ "mupen64plus-aspect", "4:3" }, { "mupen64plus-EnableShadersStorage", "False" }, { "mupen64plus-EnableTextureCache", "False" }, { "mupen64plus-pak1", "memory" },
 	}, { { "l", 0.185f, 0.08f }, { "l2", 0, 0 }, { "r", 0.93f, 0.08f }, { "r2", 0, 0 }, { "dp", 0.09f, 0.82f }, { "bt", 0.905f, 0.34f }, { "ls", 0.095f, 0.45f }, { "rs", 0, 0 },
-		{ "se", 0, 0 }, { "st", 0.80f, 0.94f }, { "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0.935f, 0.80f }, { "nb", 0.862f, 0.655f }, { "z", 0.07f, 0.08f } }, true },
+		{ "se", 0, 0 }, { "st", 0.80f, 0.94f }, { "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0.935f, 0.80f }, { "nb", 0.862f, 0.655f }, { "z", 0.07f, 0.08f }, { "n1", 0, 0 }, { "n2", 0, 0 }, { "nc", 0, 0 }, { "ho", 0, 0 }, { "sh", 0, 0 } }, true },
 	{ "gb", "GB", "mgba_libretro", BASIC, Faces::TWO, 10.0f / 9.0f, false, {}, PLACES(0.10f, 0.90f, 0.10f, 0.90f, 0.60f) },
 	{ "gba", "GBA", "mgba_libretro", SHOULDERS, Faces::TWO, 3.0f / 2.0f, false, {}, PLACES(0.10f, 0.90f, 0.10f, 0.90f, 0.60f) },
 	{ "nds", "NDS", "melonds_libretro", FOUR_FACES, Faces::FOUR, 4.0f / 3.0f, true, {
 		{ "melonds_console_mode", "DS" }, { "melonds_boot_directly", "enabled" }, { "melonds_screen_layout", "Top/Bottom" }, { "melonds_screen_gap", "0" },
 		{ "melonds_touch_mode", "Touch" }, { "melonds_threaded_renderer", "enabled" }, { "melonds_jit_enable", "disabled" }, { "melonds_opengl_renderer", "disabled" },
 	}, PLACES(0.07f, 0.93f, 0.08f, 0.92f, 0.62f) },
+	{ "wii", "WII", "dolphin_libretro", Bit(TB_DPAD) | Bit(TB_SELECT) | Bit(TB_START) | Bit(TB_HOME) | Bit(TB_NA) | Bit(TB_NB) | Bit(TB_ONE) | Bit(TB_TWO) | Bit(TB_SHAKE) | Bit(TB_LEFT) | Bit(TB_Z) | Bit(TB_C), Faces::FOUR, 16.0f / 9.0f, false, {}, { { "l", 0, 0 }, { "l2", 0, 0 }, { "r", 0, 0 }, { "r2", 0, 0 }, { "dp", 0.1f, 0.36f }, { "bt", 0, 0 }, { "ls", 0.1f, 0.74f }, { "rs", 0, 0 }, { "se", 0.42f, 0.94f }, { "st", 0.58f, 0.94f }, { "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0.935f, 0.64f }, { "nb", 0.86f, 0.8f }, { "z", 0.07f, 0.08f }, { "n1", 0.878f, 0.37f }, { "n2", 0.945f, 0.37f }, { "nc", 0.168f, 0.08f }, { "ho", 0.5f, 0.94f }, { "sh", 0.93f, 0.08f } }, false, 2 },
+	{ "wiiv", "WII", "dolphin_libretro", Bit(TB_DPAD) | Bit(TB_SELECT) | Bit(TB_START) | Bit(TB_HOME) | Bit(TB_NA) | Bit(TB_NB) | Bit(TB_ONE) | Bit(TB_TWO) | Bit(TB_SHAKE), Faces::FOUR, 16.0f / 9.0f, false, {}, { { "l", 0, 0 }, { "l2", 0, 0 }, { "r", 0, 0 }, { "r2", 0, 0 }, { "dp", 0.1f, 0.62f }, { "bt", 0, 0 }, { "ls", 0, 0 }, { "rs", 0, 0 }, { "se", 0.42f, 0.94f }, { "st", 0.58f, 0.94f }, { "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0.935f, 0.64f }, { "nb", 0.86f, 0.8f }, { "z", 0, 0 }, { "n1", 0.878f, 0.37f }, { "n2", 0.945f, 0.37f }, { "nc", 0, 0 }, { "ho", 0.5f, 0.94f }, { "sh", 0.93f, 0.08f } }, false, 1 },
+	{ "wiil", "WII", "dolphin_libretro", Bit(TB_DPAD) | Bit(TB_SELECT) | Bit(TB_START) | Bit(TB_HOME) | Bit(TB_NA) | Bit(TB_NB) | Bit(TB_ONE) | Bit(TB_TWO) | Bit(TB_SHAKE), Faces::FOUR, 16.0f / 9.0f, false, {}, { { "l", 0, 0 }, { "l2", 0, 0 }, { "r", 0, 0 }, { "r2", 0, 0 }, { "dp", 0.1f, 0.62f }, { "bt", 0, 0 }, { "ls", 0, 0 }, { "rs", 0, 0 }, { "se", 0.42f, 0.94f }, { "st", 0.58f, 0.94f }, { "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0.945f, 0.33f }, { "nb", 0.872f, 0.4f }, { "z", 0, 0 }, { "n1", 0.848f, 0.76f }, { "n2", 0.935f, 0.62f }, { "nc", 0, 0 }, { "ho", 0.5f, 0.94f }, { "sh", 0.93f, 0.08f } }, false, 0 },
+	{ "wiic", "WII", "dolphin_libretro", Bit(TB_DPAD) | Bit(TB_SELECT) | Bit(TB_START) | Bit(TB_HOME) | (FOUR_FACES) | Bit(TB_L2) | Bit(TB_R2) | Bit(TB_LEFT) | Bit(TB_RIGHT), Faces::FOUR, 16.0f / 9.0f, false, {}, { { "l", 0.07f, 0.08f }, { "l2", 0.185f, 0.08f }, { "r", 0.93f, 0.08f }, { "r2", 0.815f, 0.08f }, { "dp", 0.09f, 0.46f }, { "bt", 0.91f, 0.46f }, { "ls", 0.09f, 0.82f }, { "rs", 0.91f, 0.82f }, { "se", 0.42f, 0.94f }, { "st", 0.58f, 0.94f }, { "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0, 0 }, { "nb", 0, 0 }, { "z", 0, 0 }, { "n1", 0, 0 }, { "n2", 0, 0 }, { "nc", 0, 0 }, { "ho", 0.5f, 0.94f }, { "sh", 0, 0 } }, false, 3 },
 };
 
 const System *FindSystem(std::string_view name) {
@@ -113,21 +124,38 @@ const System *FindSystem(std::string_view name) {
 }
 
 const char *SystemFolder(const System *system) { return system->folder; }
+const char *SystemName(const System *system) { return system->name; }
+int WiiMode(const System *system) { return system->wii; }
+const System *WiiSystem(int mode) {
+	for (const System &system : g_systems) {
+		if (system.wii == mode) {
+			return &system;
+		}
+	}
+	return nullptr;
+}
+// Como la llama el menú.
+static const char *ConsoleName(const System *system) { return system->wii >= 0 ? "wii" : system->name; }
 
 const char *const g_layoutNames[LAYOUTS] = { "h", "hm", "v", "vm" };
 
 // En vertical el juego va arriba y los botones debajo. Con dos pantallas queda menos sitio.
 #define UPRIGHT(l, l2, r2, r, top, dpx, y, sticks, bottom) { { "l", l, top }, { "l2", l2, top }, { "r", r, top }, { "r2", r2, top }, { "dp", dpx, y }, \
 	{ "bt", 1.0f - dpx, y }, { "ls", 0.27f, sticks }, { "rs", 0.73f, sticks }, { "se", 0.30f, bottom }, { "st", 0.70f, bottom }, \
-	{ "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0, 0 }, { "nb", 0, 0 }, { "z", 0, 0 } }
+	{ "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0, 0 }, { "nb", 0, 0 }, { "z", 0, 0 }, { "n1", 0, 0 }, { "n2", 0, 0 }, { "nc", 0, 0 }, { "ho", 0, 0 }, { "sh", 0, 0 } }
 
 const TouchPlace *TouchPlaces(const System *system, bool portrait) {
 	static const TouchPlace ps1[TOUCH_BUTTONS] = UPRIGHT(0.14f, 0.38f, 0.62f, 0.86f, 0.475f, 0.21f, 0.62f, 0.81f, 0.935f);
 	static const TouchPlace one[TOUCH_BUTTONS] = UPRIGHT(0.15f, 0.40f, 0.60f, 0.85f, 0.575f, 0.21f, 0.735f, 0.80f, 0.905f);
 	static const TouchPlace two[TOUCH_BUTTONS] = UPRIGHT(0.15f, 0.40f, 0.60f, 0.85f, 0.720f, 0.21f, 0.835f, 0.80f, 0.955f);
 	static const TouchPlace n64[TOUCH_BUTTONS] = { { "l", 0.38f, 0.475f }, { "l2", 0, 0 }, { "r", 0.86f, 0.475f }, { "r2", 0, 0 }, { "dp", 0.22f, 0.835f }, { "bt", 0.76f, 0.585f },
-		{ "ls", 0.22f, 0.635f }, { "rs", 0, 0 }, { "se", 0, 0 }, { "st", 0.50f, 0.875f }, { "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0.85f, 0.81f }, { "nb", 0.67f, 0.755f }, { "z", 0.14f, 0.475f } };
-	return !portrait ? system->places : system->gl ? n64 : system->twoScreens ? two : system->touch & Bit(TB_LEFT) ? ps1 : one;
+		{ "ls", 0.22f, 0.635f }, { "rs", 0, 0 }, { "se", 0, 0 }, { "st", 0.50f, 0.875f }, { "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0.85f, 0.81f }, { "nb", 0.67f, 0.755f }, { "z", 0.14f, 0.475f }, { "n1", 0, 0 }, { "n2", 0, 0 }, { "nc", 0, 0 }, { "ho", 0, 0 }, { "sh", 0, 0 } };
+	static const TouchPlace wii[TOUCH_BUTTONS] = { { "l", 0, 0 }, { "l2", 0, 0 }, { "r", 0, 0 }, { "r2", 0, 0 }, { "dp", 0.22f, 0.57f }, { "bt", 0, 0 }, { "ls", 0.22f, 0.76f }, { "rs", 0, 0 }, { "se", 0.3f, 0.885f }, { "st", 0.7f, 0.885f }, { "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0.83f, 0.74f }, { "nb", 0.66f, 0.67f }, { "z", 0.15f, 0.44f }, { "n1", 0.66f, 0.53f }, { "n2", 0.86f, 0.53f }, { "nc", 0.36f, 0.44f }, { "ho", 0.5f, 0.885f }, { "sh", 0.85f, 0.44f } };
+	static const TouchPlace wiiv[TOUCH_BUTTONS] = { { "l", 0, 0 }, { "l2", 0, 0 }, { "r", 0, 0 }, { "r2", 0, 0 }, { "dp", 0.24f, 0.62f }, { "bt", 0, 0 }, { "ls", 0, 0 }, { "rs", 0, 0 }, { "se", 0.3f, 0.82f }, { "st", 0.7f, 0.82f }, { "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0.83f, 0.7f }, { "nb", 0.66f, 0.63f }, { "z", 0, 0 }, { "n1", 0.66f, 0.48f }, { "n2", 0.86f, 0.48f }, { "nc", 0, 0 }, { "ho", 0.5f, 0.82f }, { "sh", 0.22f, 0.46f } };
+	static const TouchPlace wiil[TOUCH_BUTTONS] = { { "l", 0, 0 }, { "l2", 0, 0 }, { "r", 0, 0 }, { "r2", 0, 0 }, { "dp", 0.24f, 0.62f }, { "bt", 0, 0 }, { "ls", 0, 0 }, { "rs", 0, 0 }, { "se", 0.3f, 0.82f }, { "st", 0.7f, 0.82f }, { "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0.85f, 0.47f }, { "nb", 0.65f, 0.49f }, { "z", 0, 0 }, { "n1", 0.63f, 0.67f }, { "n2", 0.84f, 0.62f }, { "nc", 0, 0 }, { "ho", 0.5f, 0.82f }, { "sh", 0.22f, 0.46f } };
+	static const TouchPlace wiic[TOUCH_BUTTONS] = { { "l", 0.14f, 0.475f }, { "l2", 0.38f, 0.475f }, { "r", 0.86f, 0.475f }, { "r2", 0.62f, 0.475f }, { "dp", 0.21f, 0.62f }, { "bt", 0.79f, 0.62f }, { "ls", 0.27f, 0.8f }, { "rs", 0.73f, 0.8f }, { "se", 0.3f, 0.89f }, { "st", 0.7f, 0.89f }, { "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0, 0 }, { "nb", 0, 0 }, { "z", 0, 0 }, { "n1", 0, 0 }, { "n2", 0, 0 }, { "nc", 0, 0 }, { "ho", 0.5f, 0.89f }, { "sh", 0, 0 } };
+	static const TouchPlace *const wiis[WII_MODES] = { wiil, wiiv, wii, wiic };
+	return !portrait ? system->places : system->wii >= 0 ? wiis[system->wii] : system->gl ? n64 : system->twoScreens ? two : system->touch & Bit(TB_LEFT) ? ps1 : one;
 }
 
 // ---- El motor, en su propio hilo ----
@@ -156,6 +184,19 @@ struct Api {
 	size_t (*retro_get_memory_size)(unsigned);
 	void (*retro_cheat_reset)();  // Estos dos pueden faltar.
 	void (*retro_cheat_set)(unsigned, bool, const char *);
+	// Lo que solo tiene el motor de Wii, que sigue solo en sus propios hilos.
+	void (*nexus_pause)(bool);
+	bool (*nexus_save)(const char *);
+	bool (*nexus_load)(const char *);
+	void (*nexus_wii_mode)(int);
+	void (*nexus_wii_scale)(int);
+	void (*nexus_wii_input)(uint32_t, const float *);
+	uint32_t (*nexus_memory)(uint32_t, uint8_t *, uint32_t);
+	uint64_t (*nexus_frames)();
+	void *(*nexus_disc_open)(const char *);
+	size_t (*nexus_disc_read)(void *, uint64_t, void *, size_t);
+	uint64_t (*nexus_disc_size)(void *);
+	void (*nexus_disc_close)(void *);
 };
 
 static std::string LibraryPath(const char *library) {
@@ -192,15 +233,28 @@ static std::string LoadLibrary(const char *library, const Api **out) {
 #undef GET
 		api.retro_cheat_reset = (decltype(api.retro_cheat_reset))dlsym(handle, "retro_cheat_reset");
 		api.retro_cheat_set = (decltype(api.retro_cheat_set))dlsym(handle, "retro_cheat_set");
+		api.nexus_pause = (decltype(api.nexus_pause))dlsym(handle, "nexus_pause");
+		api.nexus_save = (decltype(api.nexus_save))dlsym(handle, "nexus_save");
+		api.nexus_load = (decltype(api.nexus_load))dlsym(handle, "nexus_load");
+		api.nexus_wii_mode = (decltype(api.nexus_wii_mode))dlsym(handle, "nexus_wii_mode");
+		api.nexus_wii_scale = (decltype(api.nexus_wii_scale))dlsym(handle, "nexus_wii_scale");
+		api.nexus_wii_input = (decltype(api.nexus_wii_input))dlsym(handle, "nexus_wii_input");
+		api.nexus_memory = (decltype(api.nexus_memory))dlsym(handle, "nexus_memory");
+		api.nexus_frames = (decltype(api.nexus_frames))dlsym(handle, "nexus_frames");
+		api.nexus_disc_open = (decltype(api.nexus_disc_open))dlsym(handle, "nexus_disc_open");
+		api.nexus_disc_read = (decltype(api.nexus_disc_read))dlsym(handle, "nexus_disc_read");
+		api.nexus_disc_size = (decltype(api.nexus_disc_size))dlsym(handle, "nexus_disc_size");
+		api.nexus_disc_close = (decltype(api.nexus_disc_close))dlsym(handle, "nexus_disc_close");
 		found = loaded.emplace(library, api).first;
 	}
 	*out = &found->second;
 	return "";
 }
 
-enum class Order { NONE, SAVE, LOAD, RESET, DISC, CHEATS };
+enum class Order { NONE, SAVE, LOAD, RESET, DISC, CHEATS, WII };
 
 Path PointPhoto(const Path &point) { return point.WithExtraExtension(".png"); }
+static Path PointLogros(const Path &point) { return point.WithExtraExtension(".logros"); }
 
 // Solo puede haber uno: los motores guardan su estado en variables globales.
 static std::atomic<bool> g_asleep{ false }, g_busy{ false };  // De CoreSleep.
@@ -274,6 +328,12 @@ public:
 	std::atomic<int16_t> sticks[2][2]{};
 	std::atomic<uint32_t> pointer{};       // La pantalla táctil de DS: y, x. 0 si no se toca.
 	std::atomic<bool> paused{};
+	std::atomic<float> aspect{};           // Si el juego lo dice. 0: el de la consola.
+	void WiiInput(uint32_t pressed, const float *axes) {
+		if (const auto input = wiiInput_.load()) {
+			input(pressed, axes);
+		}
+	}
 	std::atomic<double> lastSeen{};        // La última vez que se dibujó. Si la app está detrás, el juego espera.
 	std::atomic<int> fps{};
 	std::atomic<int> frames{};
@@ -311,6 +371,19 @@ private:
 
 	bool Option(retro_variable *variable) {
 		variable->value = nullptr;
+		if (startsWith(variable->key, "nexus_wii_")) {
+			const std::string key = variable->key + strlen("nexus_wii_");
+			option_ = key == "mode" ? std::to_string(settings_.system->wii) : key == "scale" ? std::to_string(settings_.scale) : key == "sys" ? WiiData() : "";
+#if !PPSSPP_PLATFORM(IOS)
+			if (key == "video") {
+				option_ = "Vulkan";
+			} else if (key == "shaders") {
+				option_ = "0";  // Aquí los prepara el procesador, y todos de golpe no caben en la memoria.
+			}
+#endif
+			variable->value = option_.empty() ? nullptr : option_.c_str();
+			return !option_.empty();
+		}
 		if (!strcmp(variable->key, "pcsx_rearmed_neon_enhancement_enable")) {
 			variable->value = settings_.hires ? "enabled" : "disabled";
 			return true;
@@ -340,6 +413,16 @@ private:
 			return true;
 		}
 		return false;
+	}
+
+	// La carpeta Sys de Dolphin.
+	static std::string WiiData() {
+#if PPSSPP_PLATFORM(IOS)
+		return Path(LibraryPath("")).NavigateUp().NavigateUp().ToString() + "/Sys";
+#else
+		const char *folder = getenv("NEXUS_WII_SYS");
+		return folder ? folder : "";
+#endif
 	}
 
 	void Defaults(const retro_core_options_v2 *options) {
@@ -392,6 +475,9 @@ private:
 			self_->rate_ = ((const retro_system_av_info *)data)->timing.fps;
 			self_->soundRate_ = ((const retro_system_av_info *)data)->timing.sample_rate;
 			return true;
+		case RETRO_ENVIRONMENT_SET_MEMORY_MAPS:
+			LogrosMap((const retro_memory_map *)data);
+			return true;
 		case RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE:
 			((retro_rumble_interface *)data)->set_rumble_state = &OnRumble;
 			return true;
@@ -422,6 +508,9 @@ private:
 			return true;
 		}
 		case RETRO_ENVIRONMENT_SET_GEOMETRY:
+			if (self_->settings_.system->wii >= 0) {
+				self_->aspect = ((const retro_game_geometry *)data)->aspect_ratio;  // Algunos juegos de Wii son 4:3.
+			}
 			return true;
 		default:
 			return false;
@@ -433,8 +522,13 @@ private:
 			return;  // Igual que la anterior.
 		}
 		auto &out = self_->drawing_;
-		const bool drawn = data == RETRO_HW_FRAME_BUFFER_VALID;
-		if (drawn) {
+		self_->drawn_++;
+		const bool ready = self_->settings_.system->wii >= 0;  // Ya viene como hace falta.
+		const bool drawn = data == RETRO_HW_FRAME_BUFFER_VALID || ready;
+		if (ready) {
+			out.resize((size_t)width * height);
+			memcpy(out.data(), data, out.size() * 4);
+		} else if (drawn) {
 			if (!self_->gl_.Read((int)width, (int)height, &out)) {
 				return;
 			}
@@ -548,14 +642,17 @@ private:
 	}
 
 	bool SaveState() {
-		std::vector<uint8_t> state(api_->retro_serialize_size());
-		if (state.empty() || !api_->retro_serialize(state.data(), state.size())) {
-			return false;
-		}
 		// Primero aparte: los de antes solo se mueven si este se ha escrito bien.
 		const Path fresh = settings_.points[0].WithExtraExtension(".nuevo");
-		if (!WriteFile(fresh, state.data(), state.size())) {
-			return false;
+		if (api_->nexus_save) {
+			if (!api_->nexus_save(fresh.c_str())) {
+				return false;
+			}
+		} else {
+			std::vector<uint8_t> state(api_->retro_serialize_size());
+			if (state.empty() || !api_->retro_serialize(state.data(), state.size()) || !WriteFile(fresh, state.data(), state.size())) {
+				return false;
+			}
 		}
 		for (int i = POINTS - 1; i > 0; i--) {
 			if (File::Exists(settings_.points[i - 1])) {
@@ -565,11 +662,16 @@ private:
 				if (File::Exists(PointPhoto(settings_.points[i - 1]))) {
 					File::Rename(PointPhoto(settings_.points[i - 1]), PointPhoto(settings_.points[i]));
 				}
+				File::Delete(PointLogros(settings_.points[i]), true);
+				if (File::Exists(PointLogros(settings_.points[i - 1]))) {
+					File::Rename(PointLogros(settings_.points[i - 1]), PointLogros(settings_.points[i]));
+				}
 			}
 		}
 		if (!File::Rename(fresh, settings_.points[0])) {
 			return false;
 		}
+		LogrosSave(PointLogros(settings_.points[0]));
 		// La foto, de lo último que se dibujó, a la mitad si es grande.
 		std::vector<uint32_t> photo;
 		int width, height;
@@ -595,9 +697,14 @@ private:
 
 	bool LoadState(int point) {
 		std::string state;
-		if (point < 0 || point >= POINTS || !File::ReadBinaryFileToString(settings_.points[point], &state) || !api_->retro_unserialize(state.data(), state.size())) {
+		if (point >= 0 && point < POINTS && api_->nexus_load) {
+			if (!api_->nexus_load(settings_.points[point].c_str())) {
+				return false;
+			}
+		} else if (point < 0 || point >= POINTS || !File::ReadBinaryFileToString(settings_.points[point], &state) || !api_->retro_unserialize(state.data(), state.size())) {
 			return false;
 		}
+		LogrosLoad(PointLogros(settings_.points[point]));
 		File::FileInfo info;
 		if (File::GetFileInfo(settings_.points[point], &info)) {
 			PointLoaded(settings_.pointKey + "\t" + std::to_string(info.mtime));
@@ -637,8 +744,15 @@ private:
 			SetCheats();
 			break;
 		}
+		case Order::WII:
+			if (api_->nexus_wii_mode) {
+				api_->nexus_wii_mode(orderNumber_ & 15);
+				api_->nexus_wii_scale(orderNumber_ >> 4);
+			}
+			break;
 		case Order::RESET:
 			api_->retro_reset();
+			LogrosReset();
 			SetCheats();
 			break;
 		case Order::DISC: {
@@ -682,8 +796,8 @@ private:
 		retro_game_info info{};
 		info.path = path.c_str();
 		std::string rom;
-		const bool ps1 = !strcmp(settings_.system->name, "ps1");
-		if (!ps1) {
+		const bool ps1 = !strcmp(settings_.system->name, "ps1"), wii = settings_.system->wii >= 0;
+		if (!ps1 && !wii) {
 			// Los discos se leen poco a poco. Los cartuchos, de una vez.
 			File::ReadBinaryFileToString(settings_.game, &rom);
 			for (const Path &file : settings_.patches) {
@@ -704,6 +818,8 @@ private:
 		if (ps1) {
 			api_->retro_set_controller_port_device(0, RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1));  // DualShock
 		}
+		wiiInput_ = api_->nexus_wii_input;
+		LogrosStart(settings_.system->name, settings_.game, info.data, info.size, { api_->retro_get_memory_data, api_->retro_get_memory_size, api_->nexus_memory, api_->nexus_frames, api_->nexus_disc_open, api_->nexus_disc_read, api_->nexus_disc_size, api_->nexus_disc_close });
 		std::string saved;
 		void *card = api_->retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
 		const size_t cardSize = api_->retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
@@ -720,6 +836,7 @@ private:
 			rom = std::string();  // El motor ya tiene su copia.
 			if (!gl_.Frame((int)std::max(av.geometry.max_width, 960u), (int)std::max(av.geometry.max_height, 720u))) {
 				SetError("El iPhone no ha podido preparar la imagen de esta consola.");
+				LogrosStop();
 				api_->retro_unload_game();
 				api_->retro_deinit();
 				gl_.Stop();
@@ -745,6 +862,9 @@ private:
 					waiting = true;
 					Rumble(0.0f);
 					gl_.Finish();
+					if (api_->nexus_pause) {
+						api_->nexus_pause(true);
+					}
 					g_busy = false;
 					SaveCard();  // Por si iOS cierra la app mientras está detrás.
 				}
@@ -758,6 +878,9 @@ private:
 				g_busy = false;
 				continue;
 			}
+			if (waiting && api_->nexus_pause) {
+				api_->nexus_pause(false);
+			}
 			if (waiting || total == 0) {
 				// Una reserva de unos 40 ms, para que el sonido no se corte mientras se llena sola.
 				static const int32_t silence[SOUND_BLOCK * 2]{};
@@ -768,6 +891,7 @@ private:
 			waiting = false;
 			api_->retro_run();
 			PushSound();
+			LogrosFrame();
 			frames = ++total;
 			if (resume && total == 2) {
 				resume = false;  // El motor necesita haber arrancado antes de cargar.
@@ -785,7 +909,8 @@ private:
 			double now = time_now_d();
 			count++;
 			if (now - second >= 1.0) {
-				fps = (int)std::lround(count / (now - second));
+				fps = (int)std::lround((settings_.system->wii >= 0 ? drawn_.load() : count) / (now - second));
+				drawn_ = 0;
 				count = 0;
 				second = now;
 			}
@@ -801,8 +926,10 @@ private:
 		if (settings_.resume && total > 120) {
 			SaveState();
 		}
+		LogrosStop();
 		SaveCard();
 		LogLine(RETRO_LOG_INFO, "fin, %d fotogramas, sonido hasta %d\n", total, peak_);
+		wiiInput_ = nullptr;
 		Rumble(0.0f);
 		if (hw_.context_destroy) {
 			hw_.context_destroy();
@@ -825,6 +952,9 @@ private:
 	// Solo en el hilo del motor.
 	std::vector<uint32_t> drawing_;
 	OffscreenGL gl_;
+	std::atomic<int> drawn_{};
+	std::atomic<void (*)(uint32_t, const float *)> wiiInput_{};
+	std::string option_;
 	retro_hw_render_callback hw_{};
 	bool soft_ = false;
 	std::map<std::string, std::string> defaults_;
@@ -857,11 +987,11 @@ Core *Core::self_;
 // ---- La pantalla ----
 
 // Anchos en partes de la pantalla. Los mismos que TB en assets/nexus/ajustes.js.
-static const float g_widths[TB_COUNT] = { 0.105f, 0.105f, 0.105f, 0.105f, 0.15f, 0.16f, 0.12f, 0.12f, 0.08f, 0.08f, 0.055f, 0.055f, 0.055f, 0.055f, 0.076f, 0.064f, 0.105f, 0.046f };
-static const float g_ratios[TB_COUNT] = { 0.467f, 0.467f, 0.467f, 0.467f, 1.0f, 1.0f, 1.0f, 1.0f, 0.42f, 0.42f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.467f, 1.0f };
+static const float g_widths[TB_COUNT] = { 0.105f, 0.105f, 0.105f, 0.105f, 0.15f, 0.16f, 0.12f, 0.12f, 0.08f, 0.08f, 0.055f, 0.055f, 0.055f, 0.055f, 0.076f, 0.064f, 0.105f, 0.058f, 0.064f, 0.060f, 0.080f, 0.105f, 0.046f };
+static const float g_ratios[TB_COUNT] = { 0.467f, 0.467f, 0.467f, 0.467f, 1.0f, 1.0f, 1.0f, 1.0f, 0.42f, 0.42f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.467f, 1.0f, 1.0f, 1.0f, 0.42f, 0.467f, 1.0f };
 
 static bool IsFace(int button) { return button >= TB_X && button <= TB_Y; }
-static bool IsRound(int button) { return IsFace(button) || button == TB_NA || button == TB_NB; }
+static bool IsRound(int button) { return IsFace(button) || button == TB_NA || button == TB_NB || button == TB_ONE || button == TB_TWO || button == TB_C; }
 
 // Una forma que se puede elegir al mover los botones.
 class ShapeChoice : public UI::Clickable {
@@ -886,6 +1016,7 @@ class CoreScreen : public UIScreen {
 public:
 	explicit CoreScreen(const CoreSettings &settings) : settings_(settings), core_(settings) {
 		SetCorePlaying(true);
+		PadWiiGame(settings.system->wii >= 0);
 		SetPortraitAllowed(settings.rotate);
 		ReportPlaying(std::string(settings.system->name) + ": " + settings.game.GetFilename());
 		core_.lastSeen = time_now_d();
@@ -895,6 +1026,7 @@ public:
 		core_.Stop();
 		ClosePause();
 		SetCorePlaying(false);
+		PadWiiGame(false);
 		SetPortraitAllowed(false);
 		ReportPlaying("");
 		if (texture_) {
@@ -934,12 +1066,18 @@ public:
 			TriggerFinish(DR_OK);
 		} else if (message == UIMessage::LOST_FOCUS || message == UIMessage::APP_RESUMED) {
 			ReleaseAll();
+		} else if (message == UIMessage::REQUEST_PLAY_SOUND && settings_.volume > 0.0f && value) {
+			const bool won = !strcmp(value, "achievement_unlocked");
+			g_BackgroundAudio.SFX().Play(won ? UI::UISound::ACHIEVEMENT_UNLOCKED : UI::UISound::LEADERBOARD_SUBMITTED, Volume100ToMultiplier(g_Config.iAchievementVolume));
 		}
 	}
 
 	void update() override {
 		UpdateUIState(menu_ ? UISTATE_PAUSEMENU : UISTATE_INGAME);
 		core_.lastSeen = time_now_d();
+		if (Wii()) {
+			UpdateWii();
+		}
 		if (!failed_ && !core_.Error().empty()) {
 			failed_ = true;
 			SetMenu(true);
@@ -1015,6 +1153,9 @@ public:
 		Finger &finger = fingers_[touch.id];
 		if (touch.flags & TouchInputFlags::DOWN) {
 			finger.button = Hit(touch.x, touch.y);
+			if (Points() && !OnButton(touch.x, touch.y) && spots_[0].Contains(touch.x, touch.y)) {
+				finger.button = POINTER;
+			}
 			if (settings_.system->twoScreens && !OnButton(touch.x, touch.y) && lower_.w > 0.0f && lower_.Contains(touch.x, touch.y)) {
 				finger.button = STYLUS;
 			}
@@ -1030,7 +1171,7 @@ public:
 			finger.x = touch.x;
 			finger.y = touch.y;
 			// El dedo puede pasar de un botón a otro, menos en las palancas.
-			if (finger.button != TB_LEFT && finger.button != TB_RIGHT && finger.button != TB_DPAD && finger.button != STYLUS) {
+			if (finger.button != TB_LEFT && finger.button != TB_RIGHT && finger.button != TB_DPAD && finger.button != STYLUS && finger.button != POINTER) {
 				const int over = Hit(touch.x, touch.y);
 				finger.button = over == TB_MENU || over == TB_LEFT || over == TB_RIGHT ? -1 : over;
 			}
@@ -1150,6 +1291,7 @@ protected:
 
 private:
 	static constexpr int MAX_FINGERS = 10;
+	static constexpr int POINTER = 101;  // Este dedo apunta con el mando de Wii.
 	static constexpr int STYLUS = 100;  // Este dedo toca la pantalla de abajo de la DS.
 	struct Finger {
 		bool down = false;
@@ -1202,6 +1344,7 @@ private:
 			OpenWebPause();
 		}
 		points_ = false;
+		level_ = false;  // Al volver, recto es como esté el iPhone.
 		core_.paused = open;
 		ReleaseAll();
 		RecreateViews();
@@ -1311,7 +1454,7 @@ private:
 		SavePhoto();
 		PauseInfo info;
 		const size_t tab = settings_.pointKey.find('\t');
-		info.console = settings_.system->name;
+		info.console = ConsoleName(settings_.system);
 		info.profile = settings_.pointKey.substr(0, tab);
 		info.gameId = tab == std::string::npos ? "" : settings_.pointKey.substr(tab + 1);
 		info.discs = (int)settings_.discs.size();
@@ -1351,6 +1494,11 @@ private:
 	// Los ajustes que se cambian sin salir del juego.
 	void Refresh() {
 		const CoreSettings now = RefreshCoreSettings(settings_);
+		if (settings_.system->wii >= 0) {
+			settings_.system = now.system;
+			settings_.tilt = now.tilt;
+			core_.Give(Order::WII, now.system->wii | now.scale << 4);
+		}
 		settings_.smooth = now.smooth;
 		settings_.scanlines = now.scanlines;
 		settings_.aspect = now.aspect;
@@ -1451,7 +1599,7 @@ private:
 	int Layout() const { return (Portrait() ? LAYOUT_V : LAYOUT_H) + ((editing_ ? editPad_ : PadInUse()) ? 1 : 0); }
 
 	// La forma de una pantalla, alto entre ancho.
-	float Tall() const { return settings_.system->twoScreens ? 0.75f : (1.0f - 2.0f * cropY_) / (settings_.system->aspect * (1.0f - 2.0f * cropX_)); }
+	float Tall() const { return settings_.system->twoScreens ? 0.75f : (1.0f - 2.0f * cropY_) / ((core_.aspect > 0.1f ? core_.aspect.load() : settings_.system->aspect) * (1.0f - 2.0f * cropX_)); }
 
 	// El diseño de serie. big: la que va en grande con dos pantallas, o -1 si van iguales.
 	void Automatic(Bounds out[2], int big = -1) const {
@@ -1750,7 +1898,173 @@ private:
 		return UIScreen::touch(touch);
 	}
 
+	// ---- El mando de Wii ----
+
+	bool Wii() const { return settings_.system->wii >= 0; }
+	bool Points() const { return settings_.system->wii == WII_UPRIGHT || settings_.system->wii == WII_NUNCHUK; }
+
+	// Lo que hace cada botón de un mando normal, según cómo se coja el de Wii.
+	uint32_t WiiPad(uint32_t pad) const {
+		struct Map { int id, wii[WII_MODES]; };
+		static const Map maps[] = {
+			{ RETRO_DEVICE_ID_JOYPAD_B, { W_2, W_A, W_A, W_B } }, { RETRO_DEVICE_ID_JOYPAD_A, { W_A, W_B, W_B, W_A } },
+			{ RETRO_DEVICE_ID_JOYPAD_Y, { W_1, W_1, W_1, W_Y } }, { RETRO_DEVICE_ID_JOYPAD_X, { W_SHAKE, W_2, W_2, W_X } },
+			{ RETRO_DEVICE_ID_JOYPAD_L, { W_B, W_SHAKE, W_C, W_L } }, { RETRO_DEVICE_ID_JOYPAD_R, { W_SHAKE, W_SHAKE, W_SHAKE, W_R } },
+			{ RETRO_DEVICE_ID_JOYPAD_L2, { W_B, W_B, W_Z, W_ZL } }, { RETRO_DEVICE_ID_JOYPAD_R2, { W_SHAKE, W_B, W_B, W_ZR } },
+			{ RETRO_DEVICE_ID_JOYPAD_SELECT, { W_MINUS, W_MINUS, W_MINUS, W_MINUS } }, { RETRO_DEVICE_ID_JOYPAD_START, { W_PLUS, W_PLUS, W_PLUS, W_PLUS } },
+			{ RETRO_DEVICE_ID_JOYPAD_L3, { W_HOME, W_HOME, W_SHAKE_NUNCHUK, W_HOME } }, { RETRO_DEVICE_ID_JOYPAD_R3, { W_HOME, W_HOME, W_HOME, W_HOME } },
+			{ RETRO_DEVICE_ID_JOYPAD_UP, { W_UP, W_UP, W_UP, W_UP } }, { RETRO_DEVICE_ID_JOYPAD_DOWN, { W_DOWN, W_DOWN, W_DOWN, W_DOWN } },
+			{ RETRO_DEVICE_ID_JOYPAD_LEFT, { W_LEFT, W_LEFT, W_LEFT, W_LEFT } }, { RETRO_DEVICE_ID_JOYPAD_RIGHT, { W_RIGHT, W_RIGHT, W_RIGHT, W_RIGHT } },
+		};
+		uint32_t out = 0;
+		for (const Map &map : maps) {
+			if (pad & Bit(map.id)) {
+				out |= Bit(map.wii[settings_.system->wii]);
+			}
+		}
+		return out;
+	}
+
+	// Cuánto se ha girado el iPhone desde que empezó la partida, en cuartos de vuelta.
+	void ReadTilt(float *roll, float *pitch) {
+		float gravity[3];
+		PadGravity(gravity);
+		const float flat = std::hypot(gravity[0], gravity[1]);
+		if (std::hypot(flat, gravity[2]) < 2.0f) {
+			return;
+		}
+		// Plano sobre la mesa no se sabe hacia dónde se gira: se queda como estaba.
+		const float lean = std::atan2(gravity[2], flat), turn = flat > 2.5f ? std::atan2(gravity[1], gravity[0]) : lastTurn_;
+		lastTurn_ = turn;
+		if (!level_) {
+			level_ = true;
+			levelTurn_ = turn;
+			levelLean_ = lean;
+		}
+		const float half = 3.14159265f;
+		float around = turn - levelTurn_;
+		around += around > half ? -2.0f * half : around < -half ? 2.0f * half : 0.0f;
+		*roll = std::clamp(around / (half * 0.5f), -1.0f, 1.0f);
+		*pitch = std::clamp((lean - levelLean_) / (half * 0.5f), -1.0f, 1.0f);
+	}
+
+	void SendWii() {
+		uint32_t bits = WiiPad(pad_);
+		float axes[WA_COUNT]{};
+		const bool classic = settings_.system->wii == WII_CLASSIC, nunchuk = settings_.system->wii == WII_NUNCHUK;
+		float sticks[2][2];
+		memcpy(sticks, padSticks_, sizeof(sticks));
+		for (const Finger &finger : fingers_) {
+			if (!finger.down || finger.button < 0) {
+				continue;
+			}
+			if (finger.button == POINTER) {
+				const Bounds &game = spots_[0];
+				if (game.w > 0.0f) {
+					point_[0] = std::clamp((finger.x - game.x) / game.w * 2.0f - 1.0f, -1.0f, 1.0f);
+					point_[1] = std::clamp((finger.y - game.y) / game.h * 2.0f - 1.0f, -1.0f, 1.0f);
+				}
+				continue;
+			}
+			const Bounds b = BoundsOf(finger.button);
+			const float dx = (finger.x - b.centerX()) / (b.w * 0.5f), dy = (finger.y - b.centerY()) / (b.h * 0.5f);
+			const float length = std::sqrt(dx * dx + dy * dy);
+			switch (finger.button) {
+			case TB_DPAD:
+				if (length > 0.15f) {
+					if (dx < -0.38f * length) bits |= Bit(W_LEFT);
+					if (dx > 0.38f * length) bits |= Bit(W_RIGHT);
+					if (dy < -0.38f * length) bits |= Bit(W_UP);
+					if (dy > 0.38f * length) bits |= Bit(W_DOWN);
+				}
+				break;
+			case TB_LEFT:
+			case TB_RIGHT: {
+				const float scale = length > 1.0f ? 1.0f / length : 1.0f;
+				sticks[finger.button == TB_RIGHT][0] = dx * scale;
+				sticks[finger.button == TB_RIGHT][1] = dy * scale;
+				break;
+			}
+			default:
+				for (const WiiLabel &label : WiiLabels()) {
+					// En los que están juntos, entre dos se pulsan los dos.
+					if (Has(label.button) && (label.button == finger.button || (IsFace(finger.button) && IsFace(label.button) && Reach(label.button, finger.x, finger.y) < 1.5f))) {
+						bits |= Bit(label.wii);
+					}
+				}
+				break;
+			}
+		}
+		if (nunchuk || classic) {
+			axes[WA_LEFT_X] = sticks[0][0];
+			axes[WA_LEFT_Y] = sticks[0][1];
+		} else {
+			if (sticks[0][0] < -0.5f) bits |= Bit(W_LEFT);
+			if (sticks[0][0] > 0.5f) bits |= Bit(W_RIGHT);
+			if (sticks[0][1] < -0.5f) bits |= Bit(W_UP);
+			if (sticks[0][1] > 0.5f) bits |= Bit(W_DOWN);
+		}
+		if (classic) {
+			axes[WA_RIGHT_X] = sticks[1][0];
+			axes[WA_RIGHT_Y] = sticks[1][1];
+		}
+		axes[WA_POINT_X] = point_[0];
+		axes[WA_POINT_Y] = point_[1];
+		if (settings_.tilt) {
+			ReadTilt(&axes[WA_ROLL], &axes[WA_PITCH]);
+		}
+		if (settings_.system->wii == WII_SIDEWAYS && std::fabs(sticks[1][0]) > 0.12f) {
+			axes[WA_ROLL] = sticks[1][0];  // La palanca derecha, como si se girara el mando.
+		}
+		if (menu_) {
+			bits = 0;
+			memset(axes, 0, sizeof(axes));
+		}
+		wiiShown_ = bits;
+		shown_ = (bits & Bit(W_UP) ? Bit(RETRO_DEVICE_ID_JOYPAD_UP) : 0) | (bits & Bit(W_DOWN) ? Bit(RETRO_DEVICE_ID_JOYPAD_DOWN) : 0) |
+			(bits & Bit(W_LEFT) ? Bit(RETRO_DEVICE_ID_JOYPAD_LEFT) : 0) | (bits & Bit(W_RIGHT) ? Bit(RETRO_DEVICE_ID_JOYPAD_RIGHT) : 0);
+		memcpy(shownSticks_, sticks, sizeof(sticks));
+		core_.WiiInput(bits, axes);
+	}
+
+	struct WiiLabel { int button, wii; const char *text; };
+	const std::vector<WiiLabel> &WiiLabels() const {
+		static const std::vector<WiiLabel> remote = {
+			{ TB_NA, W_A, "A" }, { TB_NB, W_B, "B" }, { TB_ONE, W_1, "1" }, { TB_TWO, W_2, "2" }, { TB_SELECT, W_MINUS, "-" }, { TB_START, W_PLUS, "+" },
+			{ TB_HOME, W_HOME, "HOME" }, { TB_SHAKE, W_SHAKE, "Agitar" }, { TB_C, W_C, "C" }, { TB_Z, W_Z, "Z" },
+		};
+		static const std::vector<WiiLabel> classic = {
+			{ TB_X, W_X, "X" }, { TB_A, W_A, "A" }, { TB_B, W_B, "B" }, { TB_Y, W_Y, "Y" }, { TB_L1, W_L, "L" }, { TB_R1, W_R, "R" }, { TB_L2, W_ZL, "ZL" }, { TB_R2, W_ZR, "ZR" },
+			{ TB_SELECT, W_MINUS, "-" }, { TB_START, W_PLUS, "+" }, { TB_HOME, W_HOME, "HOME" },
+		};
+		return settings_.system->wii == WII_CLASSIC ? classic : remote;
+	}
+
+	// En cada fotograma: el puntero que se mueve con la palanca, y el giro del iPhone.
+	void UpdateWii() {
+		const double now = time_now_d();
+		const float passed = std::min(0.1f, (float)(now - wiiTime_));
+		wiiTime_ = now;
+		if (menu_ || editing_) {
+			return;
+		}
+		if (Points()) {
+			const int stick = settings_.system->wii == WII_UPRIGHT && std::hypot(padSticks_[1][0], padSticks_[1][1]) < 0.15f ? 0 : 1;
+			for (int i = 0; i < 2; i++) {
+				const float push = padSticks_[stick][i];
+				if (std::fabs(push) > 0.12f) {
+					point_[i] = std::clamp(point_[i] + push * std::fabs(push) * passed * 2.2f, -1.0f, 1.0f);
+				}
+			}
+		}
+		SendWii();
+	}
+
 	void Send() {
+		if (Wii()) {
+			SendWii();
+			return;
+		}
 		uint32_t buttons = pad_, pointer = 0;
 		float sticks[2][2];
 		memcpy(sticks, padSticks_, sizeof(sticks));
@@ -1929,6 +2243,13 @@ private:
 			{ TB_SELECT, RETRO_DEVICE_ID_JOYPAD_SELECT, "SELECT" }, { TB_START, RETRO_DEVICE_ID_JOYPAD_START, "START" },
 			{ TB_X, RETRO_DEVICE_ID_JOYPAD_X, "X", "I_TRIANGLE" }, { TB_A, RETRO_DEVICE_ID_JOYPAD_A, "A", "I_CIRCLE" }, { TB_B, RETRO_DEVICE_ID_JOYPAD_B, "B", "I_CROSS" }, { TB_Y, RETRO_DEVICE_ID_JOYPAD_Y, "Y", "I_SQUARE" },
 		};
+		std::vector<Label> all(std::begin(labels), std::end(labels));
+		if (Wii()) {
+			all.clear();
+			for (const WiiLabel &label : WiiLabels()) {
+				all.push_back({ label.button, label.wii, label.text });
+			}
+		}
 		dc.Flush();
 		dc.Begin();
 		if (editing_ && selected_ >= 0) {
@@ -1965,8 +2286,8 @@ private:
 			DrawArt(dc, ART_ROUND, x != 0.0f || y != 0.0f, Bounds::FromCenterWH(stick.centerX() + x * stick.w * 0.3f, stick.centerY() + y * stick.h * 0.3f, stick.w * 0.56f, stick.w * 0.56f), color);
 		}
 		const bool isC = settings_.system->faces == Faces::C, symbols = settings_.system->faces == Faces::SHAPES || isC;
-		const auto lit = [&](const Label &label) { return on(isC && IsFace(label.button) ? C_UP + label.button - TB_X : label.id); };
-		for (const Label &label : labels) {
+		const auto lit = [&](const Label &label) { return Wii() ? !editing_ && (wiiShown_ & Bit(label.id)) != 0 : on(isC && IsFace(label.button) ? C_UP + label.button - TB_X : label.id); };
+		for (const Label &label : all) {
 			if (!Has(label.button)) {
 				continue;
 			}
@@ -1974,23 +2295,23 @@ private:
 			const int shape = Buttons().shape[label.button];
 			DrawArt(dc, shape != SHAPE_ORIGINAL ? shape : IsRound(label.button) ? (int)ART_ROUND : (int)ART_PILL, lit(label), b, color);
 			if (label.image && isC) {
-				// Las cuatro flechas amarillas del mando.
+				// Las cuatro flechas del mando: amarillas en el clásico; en el de cristal, blancas como el resto.
 				const float turn[] = { 1.5f, 0.0f, 0.5f, 1.0f };
-				Picture(dc, "I_ARROW", b.centerX(), b.centerY(), std::sqrt(b.w * b.h) * 0.34f, lit(label) ? colorAlpha(0x202020, 1.0f) : colorAlpha(0x3CD2FF, std::min(1.0f, opacity * 1.25f)), (turn[label.button - TB_X] + 1.0f) * 3.14159265f);
+				Picture(dc, "I_ARROW", b.centerX(), b.centerY(), std::sqrt(b.w * b.h) * 0.34f, lit(label) ? colorAlpha(0x202020, 1.0f) : GlassButtons() ? bright : colorAlpha(0x3CD2FF, std::min(1.0f, opacity * 1.25f)), (turn[label.button - TB_X] + 1.0f) * 3.14159265f);
 			} else if (label.image && symbols) {
 				const float side = std::sqrt(b.w * b.h);
-				Picture(dc, label.image, b.centerX(), b.centerY() - (label.button == TB_X ? side * 0.04f : 0.0f), side * 0.46f, on(label.id) ? colorAlpha(0x202020, 1.0f) : bright);
+				Picture(dc, label.image, b.centerX(), b.centerY() - (label.button == TB_X ? side * 0.04f : 0.0f), side * 0.46f, lit(label) ? colorAlpha(0x202020, 1.0f) : bright);
 			}
 		}
 		dc.Flush();
-		for (const Label &label : labels) {
+		for (const Label &label : all) {
 			if (!Has(label.button) || (label.image && symbols)) {
 				continue;
 			}
 			const Bounds b = BoundsOf(label.button);
 			// Solo la PlayStation tiene dos a cada lado.
-			const std::string text = Has(TB_L2) || strlen(label.text) > 2 ? label.text : std::string(label.text, 1);
-			dc.DrawTextRectSqueeze(IsRound(label.button) ? dc.GetTheme().uiFont : dc.GetTheme().uiFontSmall, text, b.Expand(-b.w * 0.08f, 0.0f), on(label.id) ? colorAlpha(0x202020, 1.0f) : bright, ALIGN_CENTER);
+			const std::string text = Wii() || Has(TB_L2) || strlen(label.text) > 2 ? label.text : std::string(label.text, 1);
+			dc.DrawTextRectSqueeze(IsRound(label.button) ? dc.GetTheme().uiFont : dc.GetTheme().uiFontSmall, text, b.Expand(-b.w * 0.08f, 0.0f), lit(label) ? colorAlpha(0x202020, 1.0f) : bright, ALIGN_CENTER);
 		}
 		dc.Flush();
 	}
@@ -2024,6 +2345,11 @@ private:
 
 	Finger fingers_[MAX_FINGERS];
 	uint32_t pad_ = 0;
+	uint32_t wiiShown_ = 0;
+	float point_[2]{};
+	float levelTurn_ = 0.0f, levelLean_ = 0.0f, lastTurn_ = 0.0f;
+	bool level_ = false;
+	double wiiTime_ = 0.0;
 	float padSticks_[2][2]{};
 	uint32_t shown_ = 0;
 	float shownSticks_[2][2]{};

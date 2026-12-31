@@ -32,6 +32,14 @@ bool PadInUse();
 void PadStartGame();  // Con un mando conectado, se empieza con él.
 void PadTouched();
 
+// Hacia dónde queda arriba visto desde el iPhone (x a la derecha, y hacia arriba, z hacia quien mira), en m/s².
+void SetPadGravity(float x, float y, float z);
+void PadGravity(float out[3]);
+
+// Un mando de Wii de verdad solo vale para los juegos de Wii.
+void PadWiiGame(bool playing);
+bool PadBlocked();
+
 // De los ajustes del menú. kind: ps4, ps5, xbox o sw.
 void PadSettings(const std::string &kind, bool show, float rumble);
 void DrawPad(UIContext &dc, const Bounds &screen);

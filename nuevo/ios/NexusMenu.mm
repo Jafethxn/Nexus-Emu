@@ -12,6 +12,7 @@
 #include "Common/File/Path.h"
 #include "Common/Log.h"
 #include "UI/NexusBridge.h"
+#include "UI/NexusLogros.h"
 #include "UI/NexusCore.h"
 #include "UI/NexusPad.h"
 
@@ -255,6 +256,21 @@ static std::string FromJS(id value) {
 		const int number = [body[@"n"] isKindOfClass:[NSNumber class]] ? [body[@"n"] intValue] : 0;
 		// Detrás de lo que haya que guardar.
 		dispatch_async(_queue, ^{ Nexus::PauseAction(action, number); });
+	} else if (type == "ra") {
+		// La contraseña va directa a RetroAchievements. No se guarda ni pasa por el estado del menú.
+		const std::string action = FromJS(body[@"a"]), user = FromJS(body[@"user"]), pass = FromJS(body[@"pass"]);
+		dispatch_async(_queue, ^{
+			Nexus::LogrosProfile(profile);
+			if (action == "login") {
+				Nexus::LogrosLogin(user, pass);
+			} else if (action == "logout") {
+				Nexus::LogrosLogout();
+			}
+			const std::string json = Nexus::LogrosJSON();
+			dispatch_async(dispatch_get_main_queue(), ^{
+				[self run:[NSString stringWithFormat:@"Nexus.ra(%@)", [self literal:ToNS(json)]]];
+			});
+		});
 	} else if (type == "rumble") {
 		Nexus::Rumble(1.0f);
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ Nexus::Rumble(0.0f); });
@@ -386,7 +402,7 @@ static std::string FromJS(id value) {
 		} else if (![path containsString:@".."]) {
 			NSString *root = [[NSBundle mainBundle].resourcePath stringByAppendingPathComponent:@"assets/nexus"];
 			data = [NSData dataWithContentsOfFile:[root stringByAppendingPathComponent:path]];
-			type = @{ @"html" : @"text/html", @"css" : @"text/css", @"js" : @"text/javascript", @"webp" : @"image/webp", @"m4a" : @"audio/mp4", @"mp4" : @"video/mp4" }[path.pathExtension] ?: type;
+			type = @{ @"html" : @"text/html", @"css" : @"text/css", @"js" : @"text/javascript", @"txt" : @"text/plain; charset=utf-8", @"webp" : @"image/webp", @"m4a" : @"audio/mp4", @"mp4" : @"video/mp4" }[path.pathExtension] ?: type;
 		}
 		dispatch_async(dispatch_get_main_queue(), ^{
 			if (![self->_tasks containsObject:task]) {

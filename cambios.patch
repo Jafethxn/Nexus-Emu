@@ -53,8 +53,100 @@ index 3eabad0..0853de9 100644
  	endif()
  	if(IOS_APP_STORE)
  		message(STATUS "DevTeam: ${DEVELOPMENT_TEAM_ID} Icon: ${ICON_NAME} Target: ${TargetBin} Gold: ${GOLD} IAP: ${USE_IAP}")
+diff --git a/Common/Net/HTTPRequest.cpp b/Common/Net/HTTPRequest.cpp
+index 57f1270..410f1ba 100644
+--- a/Common/Net/HTTPRequest.cpp
++++ b/Common/Net/HTTPRequest.cpp
+@@ -99,7 +99,10 @@ std::shared_ptr<Request> RequestManager::StartDownload(std::string_view url, con
+ 					INFO_LOG(Log::HTTP, "Returning cached file for %.*s: %s", STR_VIEW(url), cacheFile.c_str());
+ 					// All is well, but we've indented a bit much here.
+ 					std::shared_ptr<Request> dl(new CachedRequest(RequestMethod::GET, url, KeepAfterLast(url, '/'), nullptr, flags, contents));
+-					newDownloads_.push_back(dl);
++					{
++						std::lock_guard<std::mutex> guard(newLock_);
++						newDownloads_.push_back(dl);
++					}
+ 					dl->SetCallback(completionCallback);
+ 					return dl;
+ 				} else {
+@@ -128,7 +131,10 @@ std::shared_ptr<Request> RequestManager::StartDownload(std::string_view url, con
+ 		dl->SetAccept(acceptMime);
+ 	}
+ 	dl->SetCallback(completionCallback);
+-	newDownloads_.push_back(dl);
++	{
++		std::lock_guard<std::mutex> guard(newLock_);
++		newDownloads_.push_back(dl);
++	}
+ 	dl->Start();
+ 	return dl;
+ }
+@@ -144,16 +150,22 @@ std::shared_ptr<Request> RequestManager::AsyncPostWithCallback(
+ 	if (!userAgent_.empty())
+ 		dl->SetUserAgent(userAgent_);
+ 	dl->SetCallback(completionCallback);
+-	newDownloads_.push_back(dl);
++	{
++		std::lock_guard<std::mutex> guard(newLock_);
++		newDownloads_.push_back(dl);
++	}
+ 	dl->Start();
+ 	return dl;
+ }
+ 
+ void RequestManager::Update() {
+-	for (auto &iter : newDownloads_) {
+-		downloads_.push_back(iter);
++	{
++		std::lock_guard<std::mutex> guard(newLock_);
++		for (auto &iter : newDownloads_) {
++			downloads_.push_back(iter);
++		}
++		newDownloads_.clear();
+ 	}
+-	newDownloads_.clear();
+ 
+ restart:
+ 	for (size_t i = 0; i < downloads_.size(); i++) {
+@@ -169,10 +181,13 @@ void RequestManager::Update() {
+ 
+ void RequestManager::CancelAll() {
+ 	// Including ones started since the last Update (headless never calls it).
+-	for (auto &iter : newDownloads_) {
+-		downloads_.push_back(iter);
++	{
++		std::lock_guard<std::mutex> guard(newLock_);
++		for (auto &iter : newDownloads_) {
++			downloads_.push_back(iter);
++		}
++		newDownloads_.clear();
+ 	}
+-	newDownloads_.clear();
+ 	for (size_t i = 0; i < downloads_.size(); i++) {
+ 		downloads_[i]->Cancel();
+ 	}
+diff --git a/Common/Net/HTTPRequest.h b/Common/Net/HTTPRequest.h
+index 809e1aa..c6278f2 100644
+--- a/Common/Net/HTTPRequest.h
++++ b/Common/Net/HTTPRequest.h
+@@ -3,6 +3,7 @@
+ #include <string>
+ #include <functional>
+ #include <memory>
++#include <mutex>
+ 
+ #include "Common/File/Path.h"
+ #include "Common/Net/NetBuffer.h"
+@@ -158,6 +159,7 @@ class RequestManager {
+ 	// These get copied to downloads_ in Update(). It's so that callbacks can add new downloads
+ 	// while running.
+ 	std::vector<std::shared_ptr<Request>> newDownloads_;
++	std::mutex newLock_;  // Nexus Emu: también se piden desde el hilo del juego.
+ 
+ 	std::string userAgent_;
+ 	Path cacheDir_;
 diff --git a/Core/Config.cpp b/Core/Config.cpp
-index 1e04d92..6a300a9 100644
+index 1e04d92..b16099b 100644
 --- a/Core/Config.cpp
 +++ b/Core/Config.cpp
 @@ -1628,7 +1628,7 @@ static constexpr ConfigSetting upgradeSettings[] = {
@@ -66,6 +158,15 @@ index 1e04d92..6a300a9 100644
  };
  
  static constexpr ConfigSetting vrSettings[] = {
+@@ -1896,7 +1896,7 @@ void Config::Load(const char *iniFileName, const char *controllerIniFilename) {
+ 		bUpdatedInstanceCounter = true;
+ 	}
+ 
+-	g_DownloadManager.SetUserAgent(StringFromFormat("PPSSPP/%s", PPSSPP_GIT_VERSION));
++	g_DownloadManager.SetUserAgent(StringFromFormat("NexusEmu/%s", PPSSPP_GIT_VERSION));
+ 
+ 	UpdateIniLocation(iniFileName, controllerIniFilename);
+ 
 diff --git a/Core/Reporting.cpp b/Core/Reporting.cpp
 index bc521b1..69c671c 100644
 --- a/Core/Reporting.cpp
@@ -79,6 +180,397 @@ index bc521b1..69c671c 100644
  		// Disabled when using certain hacks, because they make for poor reports.
  		if (CheatsOrPluginsInEffect())
  			return false;
+diff --git a/Core/RetroAchievements.cpp b/Core/RetroAchievements.cpp
+index 5515eae..8fdfb54 100644
+--- a/Core/RetroAchievements.cpp
++++ b/Core/RetroAchievements.cpp
+@@ -40,6 +40,8 @@
+ #include "Common/Log.h"
+ #include "Common/File/Path.h"
+ #include "Common/File/FileUtil.h"
++
++extern const char *PPSSPP_GIT_VERSION;
+ #include "Common/Net/HTTPRequest.h"
+ #include "Common/Net/HTTPClient.h"
+ #include "Common/System/OSD.h"
+@@ -60,6 +62,7 @@
+ #include "Core/FileSystems/BlockDevices.h"
+ #include "Core/FileSystems/ISOFileSystem.h"
+ #include "Core/RetroAchievements.h"
++#include <mutex>
+ 
+ #if RC_CLIENT_SUPPORTS_RAINTEGRATION
+ 
+@@ -166,8 +169,37 @@ void OnAchievementsLoginStateChange() {
+ 
+ namespace Achievements {
+ 
++// Nexus Emu: las demás consolas van en su propio hilo, y cada perfil tiene su cuenta.
++static std::recursive_mutex g_lock;
++static std::string g_account;
++static std::string g_passwordError;
++static ForeignRead g_foreignRead;
++static std::string g_foreignTitle;
++
++// Solo se guarda el usuario y el permiso que da la web, nunca la contraseña.
++static Path g_accountFile;
++static std::string UserName();
++static std::string LoadToken();
++static void SaveAccount(const std::string &user, const std::string &token) {
++	if (user.empty()) {
++		File::Delete(g_accountFile, true);
++	} else {
++		const std::string data = user + "\n" + token;
++		File::WriteDataToFile(false, data.data(), data.size(), g_accountFile);
++	}
++}
++
+ // It's the name of the secret, not a secret name - the value is not secret :)
+-static const char * const RA_TOKEN_SECRET_NAME = "retroachievements";
++static std::string AccountPart(bool token) {
++	std::string data;
++	if (g_accountFile.empty() || !File::Exists(g_accountFile) || !File::ReadBinaryFileToString(g_accountFile, &data)) {
++		return "";
++	}
++	const size_t end = data.find('\n');
++	return end == std::string::npos ? "" : token ? data.substr(end + 1) : data.substr(0, end);
++}
++static std::string UserName() { return AccountPart(false); }
++static std::string LoadToken() { return AccountPart(true); }
+ 
+ static Achievements::Statistics g_stats;
+ 
+@@ -341,6 +373,10 @@ static void raintegration_write_memory_handler(uint32_t address, uint8_t *buffer
+ static uint32_t read_memory_callback(uint32_t address, uint8_t *buffer, uint32_t num_bytes, rc_client_t *client) {
+ 	// Achievements are traditionally defined relative to the base of main memory of the emulated console.
+ 	// This is some kind of RetroArch-related legacy. In the PSP's case, this is simply a straight offset of 0x08000000.
++	std::lock_guard<std::recursive_mutex> guard(g_lock);
++	if (g_foreignRead) {
++		return g_foreignRead(address, buffer, num_bytes);
++	}
+ 	const uint32_t realAddress = address + PSP_MEMORY_OFFSET;
+ 
+ 	if (!Memory::IsValidRange(realAddress, num_bytes)) {
+@@ -366,6 +402,7 @@ static void destroy_client(rc_client_t *client) {
+ }
+ 
+ static void complete_server_call(uint32_t clientId, http::Request &download, rc_client_server_callback_t callback, void *callback_data) {
++	std::lock_guard<std::recursive_mutex> guard(g_lock);
+ 	if (g_trackedClients.find(clientId) == g_trackedClients.end()) {
+ 		// The client timed out after being retired and is gone. callback_data belongs to it, and leaks.
+ 		WARN_LOG(Log::Achievements, "Dropping a server response for a destroyed client");
+@@ -404,6 +441,7 @@ static void complete_server_call(uint32_t clientId, http::Request &download, rc_
+ static void server_call_callback(const rc_api_request_t *request,
+ 	rc_client_server_callback_t callback, void *callback_data, rc_client_t *client)
+ {
++	std::lock_guard<std::recursive_mutex> guard(g_lock);
+ 	// If post data is provided, we need to make a POST request, otherwise, a GET request will suffice.
+ 	auto ac = GetI18NCategory(I18NCat::ACHIEVEMENTS);
+ 	std::string url = http::RemoveHttpsIfNeeded(request->url);
+@@ -672,7 +710,7 @@ static void login_token_callback(int result, const char *error_message, rc_clien
+ 			// The token is no good, the user has to log in with their password again. Clearing it
+ 			// stops Idle() retrying it, and with no login problem recorded, the settings show the login form.
+ 			WARN_LOG(Log::Achievements, "Clearing token since the server rejected it");
+-			NativeClearSecret(RA_TOKEN_SECRET_NAME);
++			SaveAccount("", "");
+ 			g_loginResult = RC_OK;
+ 			break;
+ 		default:
+@@ -782,6 +820,7 @@ static void load_integration_callback(int result, const char *error_message, rc_
+ #endif
+ 
+ void Initialize() {
++	std::lock_guard<std::recursive_mutex> guard(g_lock);
+ 	if (!g_Config.bAchievementsEnable) {
+ 		INFO_LOG(Log::Achievements, "Achievements are disabled, not initializing.");
+ 		Shutdown();
+@@ -802,6 +841,15 @@ void Initialize() {
+ 	g_loginResult = RC_OK;
+ 	g_loginError.clear();
+ 
++	// Nos identificamos como lo que somos, no como PPSSPP.
++	static bool named = false;
++	if (!named) {
++		named = true;
++		char clause[64]{};
++		rc_client_get_user_agent_clause(g_rcClient, clause, sizeof(clause));
++		g_DownloadManager.SetUserAgent(StringFromFormat("NexusEmu/%s (iOS) %s", PPSSPP_GIT_VERSION, clause));
++	}
++
+ 	// Provide a logging function to simplify debugging
+ 	rc_client_enable_logging(g_rcClient, RC_CLIENT_LOG_LEVEL_VERBOSE, log_message_callback);
+ 	if (!g_Config.sAchievementsHost.empty()) {
+@@ -815,7 +863,7 @@ void Initialize() {
+ 	rc_client_set_event_handler(g_rcClient, event_handler_callback);
+ 
+ 	// Set initial settings properly. Hardcore mode is checked by RAIntegration.
+-	rc_client_set_hardcore_enabled(g_rcClient, g_Config.bAchievementsHardcoreMode ? 1 : 0);
++	rc_client_set_hardcore_enabled(g_rcClient, 0  /* Solo el modo Casual: el otro necesita que RetroAchievements apruebe el emulador. */);
+ 	rc_client_set_encore_mode_enabled(g_rcClient, g_Config.bAchievementsEncoreMode ? 1 : 0);
+ 	rc_client_set_unpromoted_enabled(g_rcClient, g_Config.bAchievementsUnofficial ? 1 : 0);
+ 
+@@ -873,7 +921,7 @@ void InitializeRAIntegration(void *windowHandle) {
+ }
+ 
+ bool HasToken() {
+-	return !NativeLoadSecret(RA_TOKEN_SECRET_NAME).empty();
++	return !LoadToken().empty();
+ }
+ 
+ bool LoginProblems(std::string *errorString) {
+@@ -888,17 +936,17 @@ static void TryLoginByToken(bool isInitialAttempt) {
+ 	if (!g_rcClient) {
+ 		return;
+ 	}
+-	if (g_Config.sAchievementsUserName.empty()) {
++	if (UserName().empty()) {
+ 		// Don't even look for a token - without a username we can't login.
+ 		return;
+ 	}
+-	std::string api_token = NativeLoadSecret(RA_TOKEN_SECRET_NAME);
++	std::string api_token = LoadToken();
+ 	if (!api_token.empty()) {
+ 		g_isLoggingIn = true;
+ 		if (isInitialAttempt) {
+ 			OnAchievementsLoginStateChange();
+ 		}
+-		rc_client_begin_login_with_token(g_rcClient, g_Config.sAchievementsUserName.c_str(), api_token.c_str(), &login_token_callback, (void *)isInitialAttempt);
++		rc_client_begin_login_with_token(g_rcClient, UserName().c_str(), api_token.c_str(), &login_token_callback, (void *)isInitialAttempt);
+ 	}
+ }
+ 
+@@ -912,8 +960,7 @@ static void login_password_callback(int result, const char *error_message, rc_cl
+ 	{
+ 		// Get the token and store it.
+ 		const rc_client_user_t *user = rc_client_get_user_info(client);
+-		g_Config.sAchievementsUserName = user->username;
+-		NativeSaveSecret(RA_TOKEN_SECRET_NAME, std::string(user->token));  // Logs on failure.
++		SaveAccount(user->username, user->token);
+ 		// The token is no use without the username, so don't risk losing it if the app gets killed.
+ 		g_Config.Save("Achievements login");
+ 		OnAchievementsLoginStateChange();
+@@ -923,6 +970,7 @@ static void login_password_callback(int result, const char *error_message, rc_cl
+ 	case RC_NO_RESPONSE:
+ 	{
+ 		WARN_LOG(Log::Achievements, "No response logging in via password: %s", DeNull(error_message));
++		g_passwordError = "No se pudo conectar. Mira si tienes internet.";
+ 		ShowStatusMessage(OSDType::MESSAGE_WARNING, di->T("Failed to connect to server, check your internet connection."), DeNull(error_message));
+ 		OnAchievementsLoginStateChange();
+ 		break;
+@@ -930,6 +978,7 @@ static void login_password_callback(int result, const char *error_message, rc_cl
+ 	case RC_INVALID_CREDENTIALS:
+ 	{
+ 		ERROR_LOG(Log::Achievements, "Wrong username or password: %s", DeNull(error_message));
++		g_passwordError = "El usuario o la contraseña no son correctos.";
+ 		ShowStatusMessage(OSDType::MESSAGE_WARNING, di->T("Failed to log in, check your username and password."));
+ 		OnAchievementsLoginStateChange();
+ 		break;
+@@ -938,6 +987,7 @@ static void login_password_callback(int result, const char *error_message, rc_cl
+ 	{
+ 		// Something other than the password is wrong (rate limiting, server trouble, no access...), so show what.
+ 		ERROR_LOG(Log::Achievements, "Failure logging in via password: %d, %s", result, DeNull(error_message));
++		g_passwordError = "RetroAchievements no te ha dejado entrar: " + std::string(DeNull(error_message));
+ 		auto ac = GetI18NCategory(I18NCat::ACHIEVEMENTS);
+ 		ShowStatusMessage(OSDType::MESSAGE_WARNING, ac->T("Failed logging in to RetroAchievements"), StringFromFormat("%d: %s", result, DeNull(error_message)), 5.0f);
+ 		OnAchievementsLoginStateChange();
+@@ -951,6 +1001,8 @@ static void login_password_callback(int result, const char *error_message, rc_cl
+ }
+ 
+ bool LoginAsync(const char *username, const char *password) {
++	std::lock_guard<std::recursive_mutex> guard(g_lock);
++	g_passwordError.clear();
+ 	auto di = GetI18NCategory(I18NCat::DIALOG);
+ 	// While a token login is pending, rc_client refuses another login, and the callback for that would clear g_isLoggingIn early.
+ 	// The settings screen doesn't show the login form then.
+@@ -968,8 +1020,9 @@ bool LoginAsync(const char *username, const char *password) {
+ }
+ 
+ void Logout() {
++	std::lock_guard<std::recursive_mutex> guard(g_lock);
+ 	// remove secret from config
+-	NativeClearSecret(RA_TOKEN_SECRET_NAME);
++	SaveAccount("", "");
+ 	if (g_isLoggingIn) {
+ 		// rc_client can't cancel a pending login: its response would end the next login the user tries,
+ 		// also with rc_client_abort_async. So leave it to a retired client and start over with a new one.
+@@ -1002,6 +1055,7 @@ void UpdateSettings() {
+ }
+ 
+ bool Shutdown(bool waitForRequests) {
++	std::lock_guard<std::recursive_mutex> guard(g_lock);
+ 	g_activeChallenges.clear();
+ 	s_lastRichPresence.clear();
+ 	s_lastRichPresenceCheck = 0.0;
+@@ -1040,6 +1094,7 @@ bool Shutdown(bool waitForRequests) {
+ }
+ 
+ void FrameUpdate() {
++	std::lock_guard<std::recursive_mutex> guard(g_lock);
+ 	if (!g_rcClient)
+ 		return;
+ 	rc_client_do_frame(g_rcClient);
+@@ -1063,6 +1118,7 @@ void FrameUpdate() {
+ }
+ 
+ void Idle() {
++	std::lock_guard<std::recursive_mutex> guard(g_lock);
+ 	rc_client_idle(g_rcClient);
+ 
+ 	double now = time_now_d();
+@@ -1088,7 +1144,7 @@ void Idle() {
+ 		if (g_rcClient && IsLoggedIn()) {
+ 			return;  // All good.
+ 		}
+-		if (g_Config.sAchievementsUserName.empty() || g_isLoggingIn || !HasToken() || g_loginResult == RC_ACCESS_DENIED) {
++		if (UserName().empty() || g_isLoggingIn || !HasToken() || g_loginResult == RC_ACCESS_DENIED) {
+ 			// Didn't try to login yet or is in the process of logging in. Also OK.
+ 			return;
+ 		}
+@@ -1279,7 +1335,7 @@ void identify_and_load_callback(int result, const char *error_message, rc_client
+ 		std::string imageUrl = http::RemoveHttpsIfNeeded(gameInfo->badge_url);
+ 		DownloadImageIfMissing(imageUrl);
+ 
+-		GameRegion region = DetectGameRegionFromID(g_paramSFO.GetDiscID());
++		GameRegion region = g_foreignRead ? GameRegion::UNKNOWN : DetectGameRegionFromID(g_paramSFO.GetDiscID());
+ 		auto ga = GetI18NCategory(I18NCat::GAME);
+ 		std::string_view regionStr = ga->T(GameRegionToString(region));
+ 		std::string title(gameInfo->title);
+@@ -1294,10 +1350,10 @@ void identify_and_load_callback(int result, const char *error_message, rc_client
+ 	}
+ 	case RC_NO_GAME_LOADED:
+ 	{
+-		GameRegion region = DetectGameRegionFromID(g_paramSFO.GetDiscID());
++		GameRegion region = g_foreignRead ? GameRegion::UNKNOWN : DetectGameRegionFromID(g_paramSFO.GetDiscID());
+ 		auto ga = GetI18NCategory(I18NCat::GAME);
+ 		std::string_view regionStr = ga->T(GameRegionToString(region));
+-		std::string title(g_paramSFO.GetValueString("TITLE"));
++		std::string title(g_foreignRead ? g_foreignTitle : g_paramSFO.GetValueString("TITLE"));
+ 		if (region <= GameRegion::HOMEBREW) {
+ 			title += " (";
+ 			title += regionStr;
+@@ -1348,7 +1404,7 @@ void SetGame(const Path &path, IdentifiedFileType fileType, FileLoader *fileLoad
+ 	}
+ 
+ 	if (!g_rcClient || !IsLoggedIn()) {
+-		if (g_Config.bAchievementsEnable && !g_Config.sAchievementsUserName.empty() && HasToken()) {
++		if (g_Config.bAchievementsEnable && !UserName().empty() && HasToken()) {
+ 			ShowNotLoggedInMessage();
+ 		}
+ 		// Nothing to do.
+@@ -1400,7 +1456,7 @@ void SetGame(const Path &path, IdentifiedFileType fileType, FileLoader *fileLoad
+ 	}
+ 
+ 	// Apply pre-load settings.
+-	rc_client_set_hardcore_enabled(g_rcClient, g_Config.bAchievementsHardcoreMode ? 1 : 0);
++	rc_client_set_hardcore_enabled(g_rcClient, 0  /* Solo el modo Casual: el otro necesita que RetroAchievements apruebe el emulador. */);
+ 	rc_client_set_encore_mode_enabled(g_rcClient, g_Config.bAchievementsEncoreMode ? 1 : 0);
+ 	rc_client_set_unpromoted_enabled(g_rcClient, g_Config.bAchievementsUnofficial ? 1 : 0);
+ 
+@@ -1408,6 +1464,9 @@ void SetGame(const Path &path, IdentifiedFileType fileType, FileLoader *fileLoad
+ }
+ 
+ void UnloadGame() {
++	std::lock_guard<std::recursive_mutex> guard(g_lock);
++	g_foreignRead = nullptr;
++	g_foreignTitle.clear();
+ 	if (g_rcClient) {
+ 		rc_client_unload_game(g_rcClient);
+ 		GameDataChanged();
+@@ -1485,7 +1544,64 @@ void ChangeUMD(const Path &path, FileLoader *fileLoader) {
+ 	);
+ }
+ 
++void SetAccount(const std::string &account, const Path &file) {
++	std::lock_guard<std::recursive_mutex> guard(g_lock);
++	if (g_account == account && g_rcClient) {
++		return;
++	}
++	Shutdown();
++	g_Config.bAchievementsEnable = true;  // Sin cuenta no se conecta a nada.
++	g_account = account;
++	g_accountFile = file;
++	g_passwordError.clear();
++	Initialize();
++}
++
++std::string PasswordError() {
++	std::lock_guard<std::recursive_mutex> guard(g_lock);
++	return g_passwordError;
++}
++
++bool SetForeignGame(const std::string &hash, const std::string &title, ForeignRead read) {
++	std::lock_guard<std::recursive_mutex> guard(g_lock);
++	// Si aún está entrando, rc_client espera él solo.
++	if (!g_rcClient || hash.empty() || (!IsLoggedIn() && !g_isLoggingIn)) {
++		return false;
++	}
++	g_foreignRead = std::move(read);
++	g_foreignTitle = title;
++	s_game_hash = hash;
++	s_fallbackHash.clear();
++	g_stats = {};
++	rc_client_set_hardcore_enabled(g_rcClient, 0);
++	rc_client_begin_load_game(g_rcClient, hash.c_str(), &identify_and_load_callback, nullptr);
++	return true;
++}
++
++std::string Progress() {
++	std::lock_guard<std::recursive_mutex> guard(g_lock);
++	std::string data;
++	if (IsActive()) {
++		data.resize(rc_client_progress_size(g_rcClient));
++		if (rc_client_serialize_progress_sized(g_rcClient, (uint8_t *)data.data(), data.size()) != RC_OK) {
++			data.clear();
++		}
++	}
++	return data;
++}
++
++void SetProgress(const std::string &data) {
++	std::lock_guard<std::recursive_mutex> guard(g_lock);
++	if (!IsActive()) {
++		return;
++	}
++	if (data.empty() || rc_client_deserialize_progress_sized(g_rcClient, (const uint8_t *)data.data(), data.size()) != RC_OK) {
++		rc_client_reset(g_rcClient);
++	}
++}
++
+ std::set<uint32_t> GetActiveChallengeIDs() {
++	std::lock_guard<std::recursive_mutex> guard(g_lock);
+ 	return g_activeChallenges;
+ }
+ 
+diff --git a/Core/RetroAchievements.h b/Core/RetroAchievements.h
+index 88db935..46547a9 100644
+--- a/Core/RetroAchievements.h
++++ b/Core/RetroAchievements.h
+@@ -9,6 +9,7 @@
+ 
+ #pragma once
+ 
++#include <functional>
+ #include <string>
+ #include <set>
+ 
+@@ -118,4 +119,17 @@ std::string GetGameAchievementSummary(uint32_t subsetId);
+ 
+ std::set<uint32_t> GetActiveChallengeIDs();
+ 
++// ---- Nexus Emu ----
++
++// Cada perfil, con su cuenta.
++void SetAccount(const std::string &account, const Path &file);
++// Por qué no se pudo entrar con la contraseña. Vacío si no ha fallado.
++std::string PasswordError();
++// Un juego que no es de PSP. read lee la memoria de esa consola, con las direcciones de RetroAchievements.
++typedef std::function<uint32_t(uint32_t address, uint8_t *buffer, uint32_t size)> ForeignRead;
++bool SetForeignGame(const std::string &hash, const std::string &title, ForeignRead read);
++// Lo que lleva cada logro a medias, para guardarlo con los puntos guardados.
++std::string Progress();
++void SetProgress(const std::string &data);
++
+ } // namespace Achievements
 diff --git a/Core/Util/PathUtil.cpp b/Core/Util/PathUtil.cpp
 index a5cdf47..b52a1fb 100644
 --- a/Core/Util/PathUtil.cpp
@@ -166,10 +658,10 @@ index 7b07a7c..d626d76 100644
  		} else {
  			g_resampler.PushSamples(audio, numSamples, volume);
 diff --git a/UI/CMakeLists.txt b/UI/CMakeLists.txt
-index 2d86374..2a973d7 100644
+index 2d86374..79fdeb5 100644
 --- a/UI/CMakeLists.txt
 +++ b/UI/CMakeLists.txt
-@@ -55,6 +55,20 @@ list(APPEND UISource
+@@ -55,6 +55,22 @@ list(APPEND UISource
  	GameInfoCache.cpp
  	IAPScreen.cpp
  	IAPScreen.h
@@ -177,6 +669,8 @@ index 2d86374..2a973d7 100644
 +	NexusBridge.cpp
 +	NexusCore.h
 +	NexusCore.cpp
++	NexusLogros.cpp
++	NexusLogros.h
 +	NexusPad.h
 +	NexusPad.cpp
 +	NexusPatch.h
@@ -340,7 +834,7 @@ index 7ebba37..100c8ee 100644
  		g_gamepadOpacity = 0.0f;
  		return;
 diff --git a/UI/NativeApp.cpp b/UI/NativeApp.cpp
-index ffdc378..820f23d 100644
+index ffdc378..4937ae9 100644
 --- a/UI/NativeApp.cpp
 +++ b/UI/NativeApp.cpp
 @@ -136,6 +136,9 @@
@@ -416,12 +910,15 @@ index ffdc378..820f23d 100644
  	QueuedEvent ev{};
  	ev.type = QueuedEventType::TOUCH;
  	ev.touch = touch;
-@@ -1816,7 +1836,25 @@ KeyModifier NativeGetKeyModifiers() {
+@@ -1816,7 +1836,28 @@ KeyModifier NativeGetKeyModifiers() {
  	return g_modifiersPressed;
  }
  
 -bool NativeKey(const KeyInput &key) {
 +bool NativeKey(const KeyInput &originalKey) {
++	if (originalKey.deviceId == DEVICE_ID_PAD_0 && !Nexus::WebVisible() && Nexus::PadBlocked()) {
++		return false;
++	}
 +	const bool padPause = Nexus::PadKey(originalKey);
 +	KeyInput key = originalKey;
 +	Nexus::RemapKey(&key);
@@ -443,18 +940,26 @@ index ffdc378..820f23d 100644
  	double now = time_now_d();
  
  	System_Notify(SystemNotification::ACTIVITY);
-@@ -2027,6 +2065,12 @@ bool NativeKey(const KeyInput &key) {
+@@ -2027,6 +2068,12 @@ bool NativeKey(const KeyInput &key) {
  }
  
  void NativeAxis(const AxisInput *axes, size_t count) {
 +	for (size_t i = 0; i < count; i++) {
 +		Nexus::PadAxis(axes[i]);
 +	}
-+	if (Nexus::WebVisible()) {
++	if (Nexus::WebVisible() || (count && axes[0].deviceId == DEVICE_ID_PAD_0 && Nexus::PadBlocked())) {
 +		return;
 +	}
  	// VR actions
  	if (IsVREnabled() && !UpdateVRAxis(axes, count)) {
+ 		return;
+@@ -2121,6 +2168,7 @@ static void ProcessTiltVector(float tiltX, float tiltY, float tiltZ) {
+ 
+ // TODO: Should include a device ID here, since accelerometers can be on pads for example (DualSense).
+ void NativeAccelerometer(float tiltX, float tiltY, float tiltZ) {
++	Nexus::SetPadGravity(tiltX, tiltY, tiltZ);
+ 	if (g_Config.iTiltInputType == TILT_NULL) {
+ 		// if tilt events are disabled, don't do anything special.
  		return;
 diff --git a/UI/PauseScreen.cpp b/UI/PauseScreen.cpp
 index 8b9cc7f..9a20c48 100644
@@ -637,6 +1142,32 @@ index b7fbf18..12cdfa3 100644
  		g_cachedUIAtlasImage.clear();
  		if (!GenerateUIAtlasImage(atlas, dpiScale, &g_cachedUIAtlasImage, draw->GetDeviceCaps().maxTextureSize, imageIDs.data(), imageIDs.size())) {
  			ERROR_LOG(Log::G3D, "Failed to generate UI atlas!");
+diff --git a/ext/rcheevos-build/CMakeLists.txt b/ext/rcheevos-build/CMakeLists.txt
+index 140e74f..9f2d448 100644
+--- a/ext/rcheevos-build/CMakeLists.txt
++++ b/ext/rcheevos-build/CMakeLists.txt
+@@ -62,6 +62,15 @@ set(ALL_SOURCE_FILES
+ 	${SRC_DIR}/runtime/rc_typed_value.h
+ 	${SRC_DIR}/runtime/rc_validate.h
+ 	${SRC_DIR}/runtime/rc_value.h
++	# Nexus Emu: la huella y la memoria de las demás consolas
++	${SRC_DIR}/hash/aes.c
++	${SRC_DIR}/hash/rc_cdreader.c
++	${SRC_DIR}/hash/rc_hash.c
++	${SRC_DIR}/hash/rc_hash_disc.c
++	${SRC_DIR}/hash/rc_hash_encrypted.c
++	${SRC_DIR}/hash/rc_hash_rom.c
++	${SRC_DIR}/hash/rc_hash_zip.c
++	${SRC_DIR}/libretro/rc_libretro.c
+ 	# util
+ 	${SRC_DIR}/util/md5.c
+ 	${SRC_DIR}/util/rc_compat.c
+@@ -80,4 +89,4 @@ if(USE_LIBNX)
+ endif()
+ 
+ target_compile_definitions(rcheevos PUBLIC RC_DISABLE_LUA)
+-target_include_directories(rcheevos PUBLIC ../rcheevos/include)
++target_include_directories(rcheevos PUBLIC ../rcheevos/include ../nexus)
 diff --git a/ios/AppDelegate.mm b/ios/AppDelegate.mm
 index 706f9a6..ed1eed4 100644
 --- a/ios/AppDelegate.mm

@@ -13,6 +13,7 @@ if [ -z "$1" ]; then
   for motor in ps1 nes snes n64 nds gb; do
     bash motores.sh $motor || echo "AVISO: el motor de $motor no se ha podido compilar"
   done
+  bash motor-wii.sh || echo "AVISO: el motor de wii no se ha podido compilar"
   ls -la Frameworks
   exit 0
 fi

@@ -45,10 +45,13 @@ static int IndexOf(InputKeyCode code) {
 	}
 }
 
+static std::atomic<bool> g_wiiRemote, g_wiiGame;
+
 void PadConnected(const std::string &name) {
 	std::lock_guard<std::mutex> guard(g_lock);
 	g_pad = PadState();
 	g_pad.name = name;
+	g_wiiRemote = name.find("RVL-CNT") != std::string::npos || name.find("Wii Remote") != std::string::npos;
 	if (name.empty()) {
 		g_inUse = false;
 	}
@@ -99,6 +102,21 @@ PadState PadNow() {
 	std::lock_guard<std::mutex> guard(g_lock);
 	return g_pad;
 }
+
+static std::atomic<float> g_gravity[3];
+
+void SetPadGravity(float x, float y, float z) {
+	g_gravity[0] = x;
+	g_gravity[1] = y;
+	g_gravity[2] = z;
+}
+void PadGravity(float out[3]) {
+	for (int i = 0; i < 3; i++) {
+		out[i] = g_gravity[i];
+	}
+}
+void PadWiiGame(bool playing) { g_wiiGame = playing; }
+bool PadBlocked() { return g_wiiRemote && !g_wiiGame; }
 
 bool PadInUse() { return g_inUse; }
 void PadTouched() { g_inUse = false; }

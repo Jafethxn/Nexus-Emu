@@ -3,7 +3,7 @@
 set -eo pipefail
 cd "$(dirname "$0")"
 PPSSPP=0dfe44b313d0b2c54d5ec82a7502b4b6492f6910
-VERSION=v0.6.0
+VERSION=v0.7.0
 rm -rf ppsspp Payload Nexus-Emu.ipa Nexus-Emu-para-firmar.zip
 git init -q ppsspp
 (
@@ -29,6 +29,7 @@ app=$(find ppsspp/build-ios -type d -name PPSSPP.app -path '*iphoneos*' | head -
 test -f "$app/PPSSPP" && test -f "$app/assets/nexus/menu.html" && test -f "$app/Info.plist"
 ./motores.sh 2>&1 | tee motores.log | grep -E '^(==|AVISO)|error:|dylib$' || true
 mkdir -p "$app/Frameworks" && cp Frameworks/*.dylib "$app/Frameworks/"
+[ ! -d Sys ] || cp -R Sys "$app/"  # Los datos del motor de Wii.
 mkdir Payload && cp -R "$app" "Payload/Nexus Emu.app"
 zip -qry Nexus-Emu.ipa Payload
 # El iPhone intenta instalar una .ipa al tocarla. Dentro de un .zip se descarga como archivo.
