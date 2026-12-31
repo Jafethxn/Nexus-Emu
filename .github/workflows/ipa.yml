@@ -54,6 +54,23 @@ jobs:
           path: ${{ github.workspace }}/motor-wii-guardado
           key: motor-wii-${{ hashFiles('motores/iridia.patch', 'motor-wii.sh') }}
 
+      # Lo de arriba se borra a los 7 días sin usarse. En Releases no se borra nunca, y solo hay que volver a compilarlo si cambia.
+      - name: El motor de Wii, si está en Releases
+        if: steps.turno.outputs.mio == 'si' && steps.wii.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          clave=$(cat motores/iridia.patch motor-wii.sh | shasum | cut -d' ' -f1)
+          if gh release download motor-wii -p "$clave.tar.gz" -D "$RUNNER_TEMP" 2>/dev/null; then
+            mkdir -p "$MOTOR_WII" && tar xzf "$RUNNER_TEMP/$clave.tar.gz" -C "$MOTOR_WII"
+          elif [ "$clave" = e6003a75ed49d91a09f02eb848ff633435f57239 ] && gh release download v0.7.0-6 -p Nexus-Emu.ipa -D "$RUNNER_TEMP"; then
+            # El de la 0.7.0 es el mismo: se saca de su IPA.
+            (cd "$RUNNER_TEMP" && unzip -q Nexus-Emu.ipa -d ipa070)
+            app=$(ls -d "$RUNNER_TEMP"/ipa070/Payload/*.app)
+            mkdir -p "$MOTOR_WII" && cp "$app/Frameworks/dolphin_libretro.dylib" "$MOTOR_WII/" && cp -R "$app/Sys" "$MOTOR_WII/Sys" && echo "$clave" > "$MOTOR_WII/clave"
+          fi
+          [ "$(cat "$MOTOR_WII/clave" 2>/dev/null)" = "$clave" ] && echo "Ya estaba compilado" || echo "::warning::El motor de Wii se compila entero"
+
       - name: Compilar
         if: steps.turno.outputs.mio == 'si'
         run: ./compilar.sh
@@ -64,6 +81,18 @@ jobs:
         with:
           path: ${{ github.workspace }}/motor-wii-guardado
           key: motor-wii-${{ hashFiles('motores/iridia.patch', 'motor-wii.sh') }}
+
+      - name: Dejar el motor de Wii en Releases
+        if: always() && steps.turno.outputs.mio == 'si' && hashFiles('Frameworks/dolphin_libretro.dylib') != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          clave=$(cat "$MOTOR_WII/clave")
+          gh release view motor-wii > /dev/null 2>&1 || gh release create motor-wii --prerelease --target "$GITHUB_SHA" \
+            --title "Motor de Wii (piezas)" --notes "El motor de Wii ya compilado, para que las siguientes versiones tarden menos. No es la app."
+          gh release view motor-wii --json assets --jq '.assets[].name' | grep -q "$clave" && exit 0
+          tar czf "$RUNNER_TEMP/$clave.tar.gz" -C "$MOTOR_WII" . && gh release upload motor-wii "$RUNNER_TEMP/$clave.tar.gz"
 
       - name: Poner la IPA en Releases
         if: steps.turno.outputs.mio == 'si'

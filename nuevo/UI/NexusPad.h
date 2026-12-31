@@ -32,9 +32,19 @@ bool PadInUse();
 void PadStartGame();  // Con un mando conectado, se empieza con él.
 void PadTouched();
 
+// La cruceta de PSP, con forma de palanca.
+void SetDpadStick(bool stick);
+bool DpadStick();
+
 // Hacia dónde queda arriba visto desde el iPhone (x a la derecha, y hacia arriba, z hacia quien mira), en m/s².
 void SetPadGravity(float x, float y, float z);
 void PadGravity(float out[3]);
+
+// Cuánto se ha girado desde la última vez, en radianes: a la derecha y hacia arriba. Es el giroscopio del iPhone, o el
+// del mando si se juega con uno que lo tiene (los de PlayStation).
+void AddTurn(float x, float y, float z, double timestamp);
+void AddPadTurn(float right, float up, double timestamp);
+bool TakeTurn(float out[2]);
 
 // Un mando de Wii de verdad solo vale para los juegos de Wii.
 void PadWiiGame(bool playing);

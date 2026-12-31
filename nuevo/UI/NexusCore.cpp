@@ -114,6 +114,18 @@ static const System g_systems[] = {
 	{ "wiic", "WII", "dolphin_libretro", Bit(TB_DPAD) | Bit(TB_SELECT) | Bit(TB_START) | Bit(TB_HOME) | (FOUR_FACES) | Bit(TB_L2) | Bit(TB_R2) | Bit(TB_LEFT) | Bit(TB_RIGHT), Faces::FOUR, 16.0f / 9.0f, false, {}, { { "l", 0.07f, 0.08f }, { "l2", 0.185f, 0.08f }, { "r", 0.93f, 0.08f }, { "r2", 0.815f, 0.08f }, { "dp", 0.09f, 0.46f }, { "bt", 0.91f, 0.46f }, { "ls", 0.09f, 0.82f }, { "rs", 0.91f, 0.82f }, { "se", 0.42f, 0.94f }, { "st", 0.58f, 0.94f }, { "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0, 0 }, { "nb", 0, 0 }, { "z", 0, 0 }, { "n1", 0, 0 }, { "n2", 0, 0 }, { "nc", 0, 0 }, { "ho", 0.5f, 0.94f }, { "sh", 0, 0 } }, false, 3 },
 };
 
+// Los idiomas que tenía cada consola. Si no tenía el elegido, inglés.
+static int WiiLanguage(const std::string &language) {
+	static const std::map<std::string, int> languages = { { "ja", 0 }, { "en", 1 }, { "de", 2 }, { "fr", 3 }, { "es", 4 }, { "it", 5 }, { "nl", 6 }, { "zh", 7 }, { "ko", 9 } };
+	const auto found = languages.find(language);
+	return found == languages.end() ? 1 : found->second;
+}
+static const char *DSLanguage(const std::string &language) {
+	static const std::map<std::string, const char *> languages = { { "ja", "Japanese" }, { "fr", "French" }, { "de", "German" }, { "it", "Italian" }, { "es", "Spanish" } };
+	const auto found = languages.find(language);
+	return found == languages.end() ? "English" : found->second;
+}
+
 const System *FindSystem(std::string_view name) {
 	for (const System &system : g_systems) {
 		if (name == system.name) {
@@ -373,7 +385,7 @@ private:
 		variable->value = nullptr;
 		if (startsWith(variable->key, "nexus_wii_")) {
 			const std::string key = variable->key + strlen("nexus_wii_");
-			option_ = key == "mode" ? std::to_string(settings_.system->wii) : key == "scale" ? std::to_string(settings_.scale) : key == "sys" ? WiiData() : "";
+			option_ = key == "mode" ? std::to_string(settings_.system->wii) : key == "scale" ? std::to_string(settings_.scale) : key == "sys" ? WiiData() : key == "language" ? std::to_string(WiiLanguage(settings_.language)) : "";
 #if !PPSSPP_PLATFORM(IOS)
 			if (key == "video") {
 				option_ = "Vulkan";
@@ -383,6 +395,14 @@ private:
 #endif
 			variable->value = option_.empty() ? nullptr : option_.c_str();
 			return !option_.empty();
+		}
+		if (!strcmp(variable->key, "melonds_language")) {
+			variable->value = DSLanguage(settings_.language);
+			return true;
+		}
+		if (!strcmp(variable->key, "melonds_use_fw_settings")) {
+			variable->value = "disabled";  // Si no, manda el idioma guardado en la consola y no el elegido.
+			return true;
 		}
 		if (!strcmp(variable->key, "pcsx_rearmed_neon_enhancement_enable")) {
 			variable->value = settings_.hires ? "enabled" : "disabled";
@@ -1054,6 +1074,7 @@ public:
 	}
 
 	void resized() override {
+		level_ = false;  // Al ponerlo de pie o tumbado, recto vuelve a ser como esté.
 		// Al girar el iPhone, los botones cambian de sitio bajo los dedos.
 		ReleaseAll();
 		dragging_ = false;
@@ -1414,7 +1435,10 @@ private:
 
 	// La cruceta y las palancas tienen su forma.
 	static bool Shaped(int button) { return button != TB_DPAD && button != TB_FACE && button != TB_LEFT && button != TB_RIGHT && button != TB_MENU; }
-	bool Has(int button) const { return button == TB_MENU || (settings_.system->touch & Bit(button)); }
+	bool Comes(int button) const { return button == TB_MENU || (settings_.system->touch & Bit(button)); }
+	bool Gone(int button) const { return button >= 0 && button < TOUCH_BUTTONS && Buttons().gone[button]; }
+	// Al moverlos salen también los quitados, para poder volver a ponerlos.
+	bool Has(int button) const { return Comes(button) && (editing_ || !Gone(button)); }
 
 	// Lo lejos que está un punto del centro de un botón: 1 es su borde.
 	float Reach(int button, float x, float y) const {
@@ -1497,6 +1521,7 @@ private:
 		if (settings_.system->wii >= 0) {
 			settings_.system = now.system;
 			settings_.tilt = now.tilt;
+			settings_.tiltSpeed = now.tiltSpeed;
 			core_.Give(Order::WII, now.system->wii | now.scale << 4);
 		}
 		settings_.smooth = now.smooth;
@@ -1506,6 +1531,7 @@ private:
 		settings_.showFps = now.showFps;
 		settings_.touchOpacity = now.touchOpacity;
 		settings_.touchSize = now.touchSize;
+		settings_.padStick = now.padStick;
 		settings_.buttons[0] = now.buttons[0];
 		settings_.buttons[1] = now.buttons[1];
 		for (int i = 0; i < LAYOUTS; i++) {
@@ -1586,7 +1612,7 @@ private:
 			edit.portrait = Portrait();
 			for (int i = 0; i < TOUCH_BUTTONS; i++) {
 				if (Has(i) && Loose(i)) {
-					edit.buttons.push_back({ TouchPlaces(settings_.system, false)[i].name, Buttons().pos[i][0], Buttons().pos[i][1], Buttons().scale[i], Buttons().shape[i] });
+					edit.buttons.push_back({ TouchPlaces(settings_.system, false)[i].name, Buttons().pos[i][0], Buttons().pos[i][1], Buttons().scale[i], Buttons().shape[i] + (Gone(i) ? GONE : 0) });
 				}
 			}
 		}
@@ -1815,7 +1841,7 @@ private:
 		}
 		bar_ = root_->Add(new LinearLayout(ORIENT_VERTICAL, new AnchorLayoutParams(340.0f, WRAP_CONTENT, g_display.dp_xres * 0.5f, g_display.dp_yres * 0.5f, NONE, NONE, Centering::Both)));
 		bar_->SetSpacing(6.0f);
-		bar_->Add(new TextView("Arrastra cada botón a donde quieras. Toca uno para cambiarle el tamaño y la forma.", ALIGN_CENTER | FLAG_WRAP_TEXT, true, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+		bar_->Add(new TextView("Arrastra cada botón a donde quieras. Toca uno para cambiarle el tamaño y la forma, o quitarlo.", ALIGN_CENTER | FLAG_WRAP_TEXT, true, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
 		LinearLayout *sizes = bar_->Add(new LinearLayout(ORIENT_HORIZONTAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
 		sizes->SetSpacing(6.0f);
 		const auto resize = [this](float by) {
@@ -1843,15 +1869,28 @@ private:
 				}
 			});
 		}
-		bar_->Add(new Choice("Volver al diseño original"))->OnClick.Add([this](EventParams &) {
+		LinearLayout *remove = bar_->Add(new LinearLayout(ORIENT_HORIZONTAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+		remove->SetSpacing(6.0f);
+		const auto quit = [this](bool gone) {
+			if (selected_ >= 0) {
+				Free(selected_);
+				Buttons().gone[selected_] = gone;
+			}
+		};
+		remove->Add(new Choice("Quitar", new LinearLayoutParams(1.0f)))->OnClick.Add([quit](EventParams &) { quit(true); });
+		remove->Add(new Choice("Volver a poner", new LinearLayoutParams(1.0f)))->OnClick.Add([quit](EventParams &) { quit(false); });
+		LinearLayout *last = bar_->Add(new LinearLayout(ORIENT_HORIZONTAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+		last->SetSpacing(6.0f);
+		last->Add(new Choice("Como al principio", new LinearLayoutParams(1.0f)))->OnClick.Add([this](EventParams &) {
 			for (int i = 0; i < TOUCH_BUTTONS; i++) {
 				Buttons().pos[i][0] = TouchPlaces(settings_.system, Portrait())[i].x;
 				Buttons().pos[i][1] = TouchPlaces(settings_.system, Portrait())[i].y;
 				Buttons().scale[i] = 1.0f;
 				Buttons().shape[i] = SHAPE_ORIGINAL;
+				Buttons().gone[i] = false;
 			}
 		});
-		bar_->Add(new Choice("Listo"))->OnClick.Add([this](EventParams &) { FinishEdit(); });
+		last->Add(new Choice("Listo", new LinearLayoutParams(1.0f)))->OnClick.Add([this](EventParams &) { FinishEdit(); });
 	}
 
 	// Mientras se arrastra un botón, el cuadro del centro se quita de en medio.
@@ -1912,7 +1951,7 @@ private:
 			{ RETRO_DEVICE_ID_JOYPAD_L, { W_B, W_SHAKE, W_C, W_L } }, { RETRO_DEVICE_ID_JOYPAD_R, { W_SHAKE, W_SHAKE, W_SHAKE, W_R } },
 			{ RETRO_DEVICE_ID_JOYPAD_L2, { W_B, W_B, W_Z, W_ZL } }, { RETRO_DEVICE_ID_JOYPAD_R2, { W_SHAKE, W_B, W_B, W_ZR } },
 			{ RETRO_DEVICE_ID_JOYPAD_SELECT, { W_MINUS, W_MINUS, W_MINUS, W_MINUS } }, { RETRO_DEVICE_ID_JOYPAD_START, { W_PLUS, W_PLUS, W_PLUS, W_PLUS } },
-			{ RETRO_DEVICE_ID_JOYPAD_L3, { W_HOME, W_HOME, W_SHAKE_NUNCHUK, W_HOME } }, { RETRO_DEVICE_ID_JOYPAD_R3, { W_HOME, W_HOME, W_HOME, W_HOME } },
+			{ RETRO_DEVICE_ID_JOYPAD_L3, { W_HOME, W_HOME, W_SHAKE_NUNCHUK, W_HOME } }, { RETRO_DEVICE_ID_JOYPAD_R3, { W_HOME, W_HOME, W_HOME, W_HOME } },  // Apuntando, primero centra: ver SendWii.
 			{ RETRO_DEVICE_ID_JOYPAD_UP, { W_UP, W_UP, W_UP, W_UP } }, { RETRO_DEVICE_ID_JOYPAD_DOWN, { W_DOWN, W_DOWN, W_DOWN, W_DOWN } },
 			{ RETRO_DEVICE_ID_JOYPAD_LEFT, { W_LEFT, W_LEFT, W_LEFT, W_LEFT } }, { RETRO_DEVICE_ID_JOYPAD_RIGHT, { W_RIGHT, W_RIGHT, W_RIGHT, W_RIGHT } },
 		};
@@ -1949,7 +1988,21 @@ private:
 	}
 
 	void SendWii() {
-		uint32_t bits = WiiPad(pad_);
+		uint32_t pad = pad_;
+		if (Points() && (pad & Bit(RETRO_DEVICE_ID_JOYPAD_R3))) {
+			// R3 lleva el puntero al centro. Es fácil pulsarlo sin querer al apuntar, así que HOME sale solo si se mantiene.
+			const double now = time_now_d();
+			if (!homeSince_) {
+				homeSince_ = now;
+				point_[0] = point_[1] = 0.0f;
+			}
+			if (now - homeSince_ < 0.8) {
+				pad &= ~Bit(RETRO_DEVICE_ID_JOYPAD_R3);
+			}
+		} else {
+			homeSince_ = 0.0;
+		}
+		uint32_t bits = WiiPad(pad);
 		float axes[WA_COUNT]{};
 		const bool classic = settings_.system->wii == WII_CLASSIC, nunchuk = settings_.system->wii == WII_NUNCHUK;
 		float sticks[2][2];
@@ -1971,7 +2024,7 @@ private:
 			const float length = std::sqrt(dx * dx + dy * dy);
 			switch (finger.button) {
 			case TB_DPAD:
-				if (length > 0.15f) {
+				if (length > (settings_.padStick ? 0.25f : 0.15f)) {
 					if (dx < -0.38f * length) bits |= Bit(W_LEFT);
 					if (dx > 0.38f * length) bits |= Bit(W_RIGHT);
 					if (dy < -0.38f * length) bits |= Bit(W_UP);
@@ -2010,7 +2063,9 @@ private:
 		}
 		axes[WA_POINT_X] = point_[0];
 		axes[WA_POINT_Y] = point_[1];
-		if (settings_.tilt) {
+		// Solo de lado se gira el mando entero, como un volante. Apuntando, girarlo torcía el puntero o lo sacaba de la pantalla.
+		// Con otro mando en las manos, cómo esté el iPhone da igual.
+		if (settings_.tilt && settings_.system->wii == WII_SIDEWAYS && !PadInUse()) {
 			ReadTilt(&axes[WA_ROLL], &axes[WA_PITCH]);
 		}
 		if (settings_.system->wii == WII_SIDEWAYS && std::fabs(sticks[1][0]) > 0.12f) {
@@ -2048,7 +2103,14 @@ private:
 		if (menu_ || editing_) {
 			return;
 		}
+		float turn[2];
+		const bool turned = TakeTurn(turn);  // Se vacía siempre, para que no salte al encenderlo.
 		if (Points()) {
+			if (turned && settings_.tilt) {
+				// Unos 14 grados a cada lado llegan al borde, y unos 10 arriba o abajo.
+				point_[0] = std::clamp(point_[0] + turn[0] / 0.25f * settings_.tiltSpeed, -1.0f, 1.0f);
+				point_[1] = std::clamp(point_[1] - turn[1] / 0.18f * settings_.tiltSpeed, -1.0f, 1.0f);
+			}
 			const int stick = settings_.system->wii == WII_UPRIGHT && std::hypot(padSticks_[1][0], padSticks_[1][1]) < 0.15f ? 0 : 1;
 			for (int i = 0; i < 2; i++) {
 				const float push = padSticks_[stick][i];
@@ -2092,7 +2154,7 @@ private:
 			case TB_SELECT: buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_SELECT); break;
 			case TB_START: buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_START); break;
 			case TB_DPAD:
-				if (length > 0.15f) {
+				if (length > (settings_.padStick ? 0.25f : 0.15f)) {
 					// Ocho direcciones: en las diagonales cuentan las dos.
 					if (dx < -0.38f * length) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_LEFT);
 					if (dx > 0.38f * length) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_RIGHT);
@@ -2126,7 +2188,7 @@ private:
 				break;
 			}
 		}
-		if (!Has(TB_LEFT)) {
+		if (!Comes(TB_LEFT)) {
 			// En las consolas sin palanca, la del mando hace de cruceta.
 			if (sticks[0][0] < -0.5f) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_LEFT);
 			if (sticks[0][0] > 0.5f) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_RIGHT);
@@ -2234,7 +2296,14 @@ private:
 
 	void DrawTouch(UIContext &dc) {
 		const float opacity = editing_ ? 1.0f : settings_.touchOpacity;  // Editando se tienen que ver bien.
-		const uint32_t color = colorAlpha(0xFFFFFF, opacity), bright = colorAlpha(0xFFFFFF, std::min(1.0f, opacity * 1.25f));
+		uint32_t color = 0, bright = 0;
+		// Al moverlos, los quitados se ven apagados.
+		const auto tint = [&](int button) {
+			const float a = Gone(button) ? 0.22f : opacity;
+			color = colorAlpha(0xFFFFFF, a);
+			bright = colorAlpha(0xFFFFFF, Gone(button) ? a : std::min(1.0f, a * 1.25f));
+		};
+		tint(TB_MENU);
 		const auto on = [this](int id) { return !editing_ && (shown_ & Bit(id)) != 0; };
 		struct Label { int button; int id; const char *text; const char *image; };
 		static const Label labels[] = {
@@ -2262,13 +2331,32 @@ private:
 			Picture(dc, "I_HAMBURGER", menu.centerX(), menu.centerY(), menu.h * 0.5f, bright);
 		}
 		if (Has(TB_DPAD)) {
+			tint(TB_DPAD);
 			const Bounds dpad = BoundsOf(TB_DPAD);
-			DrawArt(dc, ART_DPAD, false, dpad, color);
+			if (settings_.padStick) {
+				// Sigue al dedo, y si no hay dedo, a lo que se pulse en el mando.
+				float x = (on(RETRO_DEVICE_ID_JOYPAD_RIGHT) ? 1.0f : 0.0f) - (on(RETRO_DEVICE_ID_JOYPAD_LEFT) ? 1.0f : 0.0f);
+				float y = (on(RETRO_DEVICE_ID_JOYPAD_DOWN) ? 1.0f : 0.0f) - (on(RETRO_DEVICE_ID_JOYPAD_UP) ? 1.0f : 0.0f);
+				for (const Finger &finger : fingers_) {
+					if (!editing_ && finger.down && finger.button == TB_DPAD) {
+						x = (finger.x - dpad.centerX()) / (dpad.w * 0.5f);
+						y = (finger.y - dpad.centerY()) / (dpad.h * 0.5f);
+					}
+				}
+				const float length = std::max(1.0f, std::hypot(x, y)), side = dpad.w * 0.86f;
+				DrawArt(dc, ART_RING, false, Bounds::FromCenterWH(dpad.centerX(), dpad.centerY(), side, side), color);
+				DrawArt(dc, ART_ROUND, x != 0.0f || y != 0.0f, Bounds::FromCenterWH(dpad.centerX() + x / length * side * 0.3f, dpad.centerY() + y / length * side * 0.3f, side * 0.56f, side * 0.56f), color);
+			} else {
+				DrawArt(dc, ART_DPAD, false, dpad, color);
+			}
 			static const struct { int id; float dx, dy, angle; } arrows[] = {
 				{ RETRO_DEVICE_ID_JOYPAD_RIGHT, 1, 0, 0.0f }, { RETRO_DEVICE_ID_JOYPAD_DOWN, 0, 1, 0.5f }, { RETRO_DEVICE_ID_JOYPAD_LEFT, -1, 0, 1.0f }, { RETRO_DEVICE_ID_JOYPAD_UP, 0, -1, 1.5f },
 			};
 			const float pi = 3.14159265f;
 			for (const auto &arrow : arrows) {
+				if (settings_.padStick) {
+					break;
+				}
 				const float x = dpad.centerX() + arrow.dx * dpad.w * 0.345f, y = dpad.centerY() + arrow.dy * dpad.h * 0.345f;
 				if (on(arrow.id)) {
 					DrawArt(dc, ART_GLOW, true, Bounds::FromCenterWH(x, y, dpad.w * 0.3f, dpad.w * 0.3f), color);
@@ -2280,6 +2368,7 @@ private:
 			if (!Has(i ? TB_RIGHT : TB_LEFT)) {
 				continue;
 			}
+			tint(i ? TB_RIGHT : TB_LEFT);
 			const Bounds stick = BoundsOf(i ? TB_RIGHT : TB_LEFT);
 			const float x = editing_ ? 0.0f : shownSticks_[i][0], y = editing_ ? 0.0f : shownSticks_[i][1];
 			DrawArt(dc, ART_RING, false, stick, color);
@@ -2291,6 +2380,7 @@ private:
 			if (!Has(label.button)) {
 				continue;
 			}
+			tint(label.button);
 			const Bounds b = BoundsOf(label.button);
 			const int shape = Buttons().shape[label.button];
 			DrawArt(dc, shape != SHAPE_ORIGINAL ? shape : IsRound(label.button) ? (int)ART_ROUND : (int)ART_PILL, lit(label), b, color);
@@ -2308,9 +2398,10 @@ private:
 			if (!Has(label.button) || (label.image && symbols)) {
 				continue;
 			}
+			tint(label.button);
 			const Bounds b = BoundsOf(label.button);
 			// Solo la PlayStation tiene dos a cada lado.
-			const std::string text = Wii() || Has(TB_L2) || strlen(label.text) > 2 ? label.text : std::string(label.text, 1);
+			const std::string text = Wii() || Comes(TB_L2) || strlen(label.text) > 2 ? label.text : std::string(label.text, 1);
 			dc.DrawTextRectSqueeze(IsRound(label.button) ? dc.GetTheme().uiFont : dc.GetTheme().uiFontSmall, text, b.Expand(-b.w * 0.08f, 0.0f), lit(label) ? colorAlpha(0x202020, 1.0f) : bright, ALIGN_CENTER);
 		}
 		dc.Flush();
@@ -2349,6 +2440,7 @@ private:
 	float point_[2]{};
 	float levelTurn_ = 0.0f, levelLean_ = 0.0f, lastTurn_ = 0.0f;
 	bool level_ = false;
+	double homeSince_ = 0.0;
 	double wiiTime_ = 0.0;
 	float padSticks_[2][2]{};
 	uint32_t shown_ = 0;

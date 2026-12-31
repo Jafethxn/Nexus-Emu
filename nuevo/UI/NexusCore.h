@@ -24,6 +24,7 @@ const System *WiiSystem(int mode);
 const char *SystemName(const System *system);
 
 constexpr int TOUCH_BUTTONS = 22;
+constexpr int GONE = 10;  // Se suma a la forma de los botones quitados.
 // Los sitios de serie. En el orden de TouchButton, en NexusCore.cpp.
 struct TouchPlace { const char *name; float x, y; };
 const TouchPlace *TouchPlaces(const System *system, bool portrait);
@@ -47,7 +48,9 @@ struct CoreSettings {
 	std::vector<std::string> cheats;
 	Path biosDir;
 	int scale = 1;           // La resolución elegida, de 1 a 4. Por ahora solo la usa la Wii.
-	bool tilt = false;       // En Wii, girar el iPhone gira el mando.
+	bool tilt = false;       // En Wii, el giroscopio: apunta, o gira el mando si se coge de lado.
+	float tiltSpeed = 1.0f;
+	std::string language = "en";  // El de los juegos, con dos letras.
 	bool hires = false;      // Doble resolución en los juegos 3D.
 	bool smooth = true;      // Suavizado al ampliar.
 	bool scanlines = false;  // El filtro CRT.
@@ -60,11 +63,13 @@ struct CoreSettings {
 	float volume = 1.0f;
 	float touchSize = 1.0f;
 	float touchOpacity = 0.75f;
+	bool padStick = false;  // La cruceta de la pantalla, con forma de palanca.
 	// Centro de cada botón, de 0 a 1, en el orden de TouchPlaces. En horizontal y en vertical.
 	struct Buttons {
 		float pos[TOUCH_BUTTONS][2]{};
 		float scale[TOUCH_BUTTONS];
 		int shape[TOUCH_BUTTONS]{};  // De TouchShape.
+		bool gone[TOUCH_BUTTONS]{};  // Quitados: no se ven ni se pulsan. Se guardan sumando GONE a la forma.
 		Buttons() { for (float &one : scale) one = 1.0f; }
 	} buttons[2];
 	ScreenSpot screens[LAYOUTS][2];

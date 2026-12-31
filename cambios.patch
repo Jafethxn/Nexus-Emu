@@ -813,7 +813,7 @@ index 127e2c9..e9ce059 100644
  	UI::Button *reportCrashButton_ = nullptr;
  	// Under it, when cheats or plugins keep it disabled.
 diff --git a/UI/GamepadEmu.cpp b/UI/GamepadEmu.cpp
-index 7ebba37..100c8ee 100644
+index 7ebba37..e1467f3 100644
 --- a/UI/GamepadEmu.cpp
 +++ b/UI/GamepadEmu.cpp
 @@ -33,6 +33,7 @@
@@ -833,8 +833,41 @@ index 7ebba37..100c8ee 100644
  		// No need to show the controls.
  		g_gamepadOpacity = 0.0f;
  		return;
+@@ -403,7 +404,9 @@ void PSPDpad::ProcessTouch(float x, float y, bool down, bool ignorePress) {
+ 	float dy = (y - bounds_.centerY()) * inv_stick_size;
+ 	float rad = sqrtf(dx * dx + dy * dy);
+ 	rotateTouchHelper(dx, dy);
+-	if (!g_Config.bStickyTouchDPad && (rad < deadzone || fabs(dx) > 0.5f || fabs(dy) > 0.5))
++	if (Nexus::DpadStick()) {
++		down = down && rad > 0.12f;  // Como una palanca: el dedo se puede salir.
++	} else if (!g_Config.bStickyTouchDPad && (rad < deadzone || fabs(dx) > 0.5f || fabs(dy) > 0.5))
+ 		down = false;
+ 
+ 	int ctrlMask = 0;
+@@ -477,6 +480,21 @@ void PSPDpad::Draw(UIContext &dc) {
+ 		rotatedDir[i] = dir[(i+rotations)%4];
+ 	}
+ 	int buttons = __CtrlPeekButtons();
++	if (Nexus::DpadStick()) {
++		float x = 0.0f, y = 0.0f;
++		for (int i = 0; i < 4; i++) {
++			if (buttons & rotatedDir[i]) {
++				x += xoff[i];
++				y += yoff[i];
++			}
++		}
++		const bool line = g_Config.iTouchButtonStyle != 0;
++		const float length = std::max(1.0f, sqrtf(x * x + y * y)), move = bounds_.w * 0.2f, size = scale_ * 1.1f;
++		const uint32_t stick = colorAlpha(GetButtonColor(), x != 0.0f || y != 0.0f ? std::min(1.0f, opacity * 1.35f) : opacity);
++		dc.Draw()->DrawImage(line ? ImageID("I_STICK_BG_LINE") : ImageID("I_STICK_BG"), bounds_.centerX(), bounds_.centerY(), size, colorAlpha(GetButtonColor(), opacity), ALIGN_CENTER);
++		dc.Draw()->DrawImage(line ? ImageID("I_STICK_LINE") : ImageID("I_STICK"), bounds_.centerX() + x / length * move, bounds_.centerY() + y / length * move, size, stick, ALIGN_CENTER);
++		return;
++	}
+ 	float r = D_pad_Radius * spacing_;
+ 	for (int i = 0; i < 4; i++) {
+ 		bool isDown = (buttons & rotatedDir[i]) != 0;
 diff --git a/UI/NativeApp.cpp b/UI/NativeApp.cpp
-index ffdc378..4937ae9 100644
+index ffdc378..b60fbb1 100644
 --- a/UI/NativeApp.cpp
 +++ b/UI/NativeApp.cpp
 @@ -136,6 +136,9 @@
@@ -961,6 +994,14 @@ index ffdc378..4937ae9 100644
  	if (g_Config.iTiltInputType == TILT_NULL) {
  		// if tilt events are disabled, don't do anything special.
  		return;
+@@ -2138,6 +2186,7 @@ void NativeAccelerometer(float tiltX, float tiltY, float tiltZ) {
+ }
+ 
+ void NativeGyroscope(float x, float y, float z, double timestamp) {
++	Nexus::AddTurn(x, y, z, timestamp);
+ 	if (g_Config.iTiltInputType == TILT_NULL) {
+ 		return;
+ 	}
 diff --git a/UI/PauseScreen.cpp b/UI/PauseScreen.cpp
 index 8b9cc7f..9a20c48 100644
 --- a/UI/PauseScreen.cpp
@@ -1191,7 +1232,7 @@ index 706f9a6..ed1eed4 100644
  		// The setting is hidden, so don't act on a value left over from before.
  		return UIInterfaceOrientationMaskAll;
 diff --git a/ios/Controls.mm b/ios/Controls.mm
-index 14b525c..aec4b4d 100644
+index 14b525c..6aefdc0 100644
 --- a/ios/Controls.mm
 +++ b/ios/Controls.mm
 @@ -11,8 +11,33 @@
@@ -1362,10 +1403,24 @@ index 14b525c..aec4b4d 100644
  // Newer iOS versions (17.4+) also have GCInputDirectionalDpad as a name for it.
  static GCControllerDirectionPad *findDpad(GCPhysicalInputProfile *profile) {
  	GCControllerDirectionPad *dpad = profile.dpads[GCInputDirectionPad];
-@@ -108,6 +213,14 @@ bool InitController(GCController *controller) {
+@@ -108,6 +213,28 @@ bool InitController(GCController *controller) {
  	const std::string controllerName = [controller.vendorName ?: @"Gamepad" UTF8String];
  	KeyMap::NotifyPadConnected(DEVICE_ID_PAD_0, controllerName);
  
++#if !PPSSPP_PLATFORM(TVOS)
++	// Los de PlayStation tienen giroscopio. En los juegos de Wii sirve para apuntar.
++	if (GCMotion *motion = controller.motion) {
++		if (motion.sensorsRequireManualActivation) {
++			motion.sensorsActive = YES;
++		}
++		motion.valueChangedHandler = ^(GCMotion *now) {
++			if (now.hasRotationRate) {
++				Nexus::AddPadTurn(-now.rotationRate.z, now.rotationRate.x, CACurrentMediaTime());
++			}
++		};
++	}
++#endif
++
 +	g_buttons.clear();
 +	g_triggers.clear();
 +	g_axes.clear();
@@ -1377,7 +1432,7 @@ index 14b525c..aec4b4d 100644
  	if (extendedProfile != nil) {
  		bindButton(extendedProfile.buttonA, NKCODE_BUTTON_2); // Cross
  		bindButton(extendedProfile.buttonB, NKCODE_BUTTON_3); // Circle
-@@ -158,7 +271,12 @@ void ShutdownController(GCController *controller) {
+@@ -158,7 +285,15 @@ void ShutdownController(GCController *controller) {
  	for (GCControllerElement* element in controller.physicalInputProfile.allElements) {
  		element.preferredSystemGestureState = GCSystemGestureStateEnabled;
  	}
@@ -1387,10 +1442,13 @@ index 14b525c..aec4b4d 100644
 +	g_axes.clear();
  	ReleaseControllerInputs();
 +	Nexus::PadConnected("");
++#if !PPSSPP_PLATFORM(TVOS)
++	controller.motion.valueChangedHandler = nil;
++#endif
  	KeyMap::NotifyPadDisconnected(DEVICE_ID_PAD_0);
  }
  
-@@ -180,6 +298,8 @@ void ReleaseControllerInputs() {
+@@ -180,6 +315,8 @@ void ReleaseControllerInputs() {
  		NKCODE_BUTTON_START,
  		NKCODE_HOME
  	};
@@ -1530,3 +1588,23 @@ index 3fec821..3c55dda 100644
  		return !exitRenderLoop;
  	};
  	RunGraphicsLoop(graphicsContext, new NativeApplication(), frame, []() { return exitRenderLoop.load(); });
+diff --git a/ios/main.mm b/ios/main.mm
+index 7ce5b56..3f751b3 100644
+--- a/ios/main.mm
++++ b/ios/main.mm
+@@ -268,8 +268,14 @@ bool jb_enable_ptrace_hack(void) {
+ #else
+ 			return StringFromFormat("iOS %s", version.c_str());
+ #endif
+-		case SYSPROP_LANGREGION:
++		case SYSPROP_LANGREGION: {
++			// La región de la app puede salir en inglés aunque el iPhone esté en otro idioma: manda la lista de idiomas.
++			NSString *language = [NSLocale preferredLanguages].firstObject;
++			if (language.length >= 2 && ![language hasPrefix:@"zh"]) {
++				return [[language stringByReplacingOccurrencesOfString:@"-" withString:@"_"] UTF8String];
++			}
+ 			return [[[NSLocale currentLocale] objectForKey:NSLocaleIdentifier] UTF8String];
++		}
+ 		case SYSPROP_BUILD_VERSION:
+ 			return PPSSPP_GIT_VERSION;
+ 		case SYSPROP_DEVICE_NAME: {

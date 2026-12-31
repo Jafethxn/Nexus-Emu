@@ -11,8 +11,10 @@ let S={cur:'p1',intro:true,snd:true,uiv:60,
 // En la app no hay juegos ni colecciones de muestra.
 const demoCols=()=>{for(const p of S.pr)for(const k of['Para viajes','Con amigos'])if(NATIVE&&p.cols[k]&&p.cols[k].every(id=>!id.includes('/')))delete p.cols[k]};
 // Antes los botones eran los mismos para todos los perfiles. Cada uno empieza con una copia de aquello.
-const norm=()=>{const c=o=>JSON.parse(JSON.stringify(o));for(const p of S.pr){p.touch??=c(S.touch||{});p.map??=S.map&&Object.keys(S.map).length?Object.fromEntries(['psp','ps1','nes','snes','gb','gba','nds'].map(k=>[k,c(S.map)])):{}}for(const p of S.pr){p.touchg??={};p.wii??={};p.wii.m??={};p.wii.t??={}}delete S.touch;delete S.map;S.mods??={};demoCols()};
-try{const o=JSON.parse(localStorage.nexus1);if(o&&o.pr)S={...S,...o}}catch{}norm();
+// Antes todos los juegos de Wii iban con Nunchuk: eso ya no cuenta como elegido, y ahora manda la lista de cada juego.
+let MIG=0;
+const norm=()=>{const c=o=>JSON.parse(JSON.stringify(o));for(const p of S.pr){p.touch??=c(S.touch||{});p.map??=S.map&&Object.keys(S.map).length?Object.fromEntries(['psp','ps1','nes','snes','gb','gba','nds'].map(k=>[k,c(S.map)])):{}}for(const p of S.pr){p.touchg??={};p.wii??={};p.wii.m??={};p.wii.t??={};if(!p.wii.v){p.wii.v=1;for(const k in p.wii.m)if(p.wii.m[k]===2)delete p.wii.m[k];delete p.wii.t.wii;delete p.wii.t.wiiv;MIG=1}}delete S.touch;delete S.map;S.mods??={};demoCols()};
+try{const o=JSON.parse(localStorage.nexus1);if(o&&o.pr)S={...S,...o}}catch{}norm();if(MIG)setTimeout(()=>save(),1200);
 let saveT;const save=()=>{clearTimeout(saveT);saveT=setTimeout(()=>{const j=JSON.stringify(S);try{localStorage.nexus1=j}catch{}host({t:'state',data:j})},150)};
 const me=()=>S.pr.find(p=>p.id===S.cur)||S.pr[0];
 /* Fotos, GIF y videos: IndexedDB, y en memoria si no está disponible */
@@ -139,9 +141,9 @@ const item=(a,i,t,s='')=>`<button class="item" data-a="${a}">${I(i)}<span>${t}${
 const gameMenu=()=>{const g=list[sel];if(!g)return;const p=me();open(g.t,item('cover','img','Cambiar portada','Foto, GIF o video')+(urls['cv:'+g.id]?item('uncover','bin','Quitar mi portada'):'')+Object.keys(p.cols).map(k=>`<button class="item" data-incol="${esc(k)}">${I(p.cols[k].includes(g.id)?'ok':'plus')}<span>${p.cols[k].includes(g.id)?'Quitar de':'Añadir a'} ${esc(k)}</span></button>`).join('')+item('newcol','col','Nueva colección')+(g.c==='wii'?item('wii','pad','Mando de Wii',WMODE[wmode(g)][1]):'')+(g.c==='wii'?'':item('mods','mods',g.c==='psp'?'Trucos y texturas':g.c==='ps1'?'Trucos':'Mods y trucos'))+(NATIVE?item('delgame','bin','Borrar el juego','Tus partidas se quedan guardadas'):'')+item('gset','mon','Ajustes de gráficos'))};
 /* ---------- Mods ---------- */
 // La Wii: cómo se coge el mando en cada juego. El orden es el mismo que en la app.
-const WMODE=[['wiil','De lado','El mando tumbado, como un mando de NES'],['wiiv','Vertical','Solo el mando, apuntando a la pantalla'],['wii','Con Nunchuk','El mando apuntando y el Nunchuk en la otra mano'],['wiic','Mando clásico','Con dos palancas, para los juegos que lo admiten']];
-const wmode=g=>me().wii.m[g.id]??g.wm??2,gkey=(id,c)=>c.startsWith('wii')?id+'|'+c:id;
-const wiiDlg=g=>open('Mando de Wii',`<p class="hint">Cómo se coge en ${esc(g.t)}. También se cambia en la pausa.</p>`+WMODE.map(([,n,s],i)=>`<button class="item" data-wm="${i}" ${wmode(g)===i?'aria-current="true"':''}>${I(wmode(g)===i?'ok':'pad')}<span>${n}<small>${s}</small></span></button>`).join(''));
+const WMODE=[['wiil','De lado','El mando tumbado, como un mando de NES'],['wiiv','Vertical','Solo el mando, apuntando a la pantalla'],['wii','Con Nunchuk','El mando apuntando y el Nunchuk en la otra mano'],['wiic','Mando clásico','Con dos palancas y sin apuntar, para los juegos que lo admiten']];
+const wmode=g=>me().wii.m[g.id]??g.wm??2,setWm=(g,i)=>{if(i===(g.wm??2))delete me().wii.m[g.id];else me().wii.m[g.id]=i},gkey=(id,c)=>c.startsWith('wii')?id+'|'+c:id;
+const wiiDlg=g=>open('Mando de Wii',`<p class="hint">Cómo se coge en ${esc(g.t)}. Nexus Emu ya pone el que le va a cada juego. También se cambia en la pausa.</p>`+WMODE.map(([,n,s],i)=>`<button class="item" data-wm="${i}" ${wmode(g)===i?'aria-current="true"':''}>${I(wmode(g)===i?'ok':'pad')}<span>${n}${i===(g.wm??2)?' · el suyo':''}<small>${s}</small></span></button>`).join(''));
 let modFor='';const modsOf=id=>S.mods[id]??={p:[],c:[],tex:true};
 const modRow=(t,s,on,k,i)=>`<div class="row"><span>${esc(t)}<small>${s}</small></span><input type="checkbox" class="sw" data-modsw="${k}" data-i="${esc(i)}" aria-label="${esc(t)}" ${on?'checked':''}><button class="pill" data-mod="del" data-k="${k}" data-n="${esc(i)}" aria-label="Borrar ${esc(t)}">${I('bin')}</button></div>`;
 const modsDlg=()=>{const g=list[sel];if(!g)return;modFor=g.id;const m=modsOf(g.id),f=modLib[g.id]||{p:[]},nin=NIN.includes(g.c),psp=g.c==='psp';
@@ -175,7 +177,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)r
  else if(d.pr){close();if(d.pr!==S.cur)swap(d.pr)}
  else if(d.goto){close();const g=games.find(g=>g.id===d.goto);nin='';setTab(tabOf(g.c));go(list.indexOf(g),true)}
  else if(d.incol){const a=me().cols[d.incol],id=list[sel].id,i=a.indexOf(id);i<0?a.push(id):a.splice(i,1);save();if(tab==='col'){close();fill(true)}else gameMenu()}
- else if(d.wm){const g=list[sel];me().wii.m[g.id]=+d.wm;save();okS();wiiDlg(g)}
+ else if(d.wm){const g=list[sel];setWm(g,+d.wm);save();okS();wiiDlg(g)}
  else if(b.closest('#info,#dlg'))({wii:()=>wiiDlg(list[sel]),play:()=>play(),menu:gameMenu,fav,newcol:newCol,mods:()=>modsDlg(),delgame(){const g=list[sel];sure('¿Borrar '+esc(g.t)+'?','Se borra el archivo del juego de este iPhone. No se puede deshacer.',()=>host({t:'delgame',id:g.id}))},gset(){close();openSet('gra')},
   cover(){const g=list[sel];pick('image/*,video/*',async f=>{await put('cv:'+g.id,f);close();fill(true)})},async uncover(){await del('cv:'+list[sel].id);close();fill(true)},
   newpr(){ask('Nuevo perfil','',n=>{const p=mk('p'+Date.now(),n,['#f2b880','#d79ad0','#8fd6d1','#e58f8f','#c9c46b'][S.pr.length%5]);S.pr.push(p);swap(p.id)})},editpr(){close();openSet('per','perfil')}}[d.a]||(()=>{}))()});

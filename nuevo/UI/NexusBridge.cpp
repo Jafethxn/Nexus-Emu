@@ -287,6 +287,14 @@ static void RunTest() {
 		} else if (part[1] == "cfg") {
 			const auto &t = g_Config.GetTouchControlsConfig(DeviceOrientation::Landscape);
 			printf("NEXUS dir=%s res=%d vol=%d fps=%d nick=%s dpad=%.2f,%.2f x%.2f op=%d\n", g_Config.memStickDirectory.c_str(), g_Config.iInternalResolution, g_Config.iGameVolume, g_Config.iShowStatusFlags, g_Config.sNickName.c_str(), t.touchDpad.x, t.touchDpad.y, t.touchDpad.scale, g_Config.iTouchButtonOpacity);
+		} else if (part[1] == "gyro") {
+			// Hacia dónde queda arriba y cuánto gira en cada eje, durante medio segundo.
+			std::vector<std::string> n;
+			SplitString(part[2], ',', n);
+			NativeAccelerometer((float)atof(n[0].c_str()) * 9.8f, (float)atof(n[1].c_str()) * 9.8f, (float)atof(n[2].c_str()) * 9.8f);
+			for (int i = 0; i <= 30; i++) {
+				NativeGyroscope((float)atof(n[3].c_str()), (float)atof(n[4].c_str()), (float)atof(n[5].c_str()), frame + i / 60.0);
+			}
 		} else if (part[1] == "key" || part[1] == "unkey") {
 			NativeKey(KeyInput(DEVICE_ID_KEYBOARD, (InputKeyCode)atoi(part[2].c_str()), part[1] == "key" ? KeyInputFlags::DOWN : KeyInputFlags::UP));
 		} else if (part[1] == "pad" || part[1] == "unpad") {
@@ -591,14 +599,40 @@ static NintendoDisc NintendoDiscOf(const Path &path) {
 	return ReadNintendoDisc(extension, data.data(), size);
 }
 
-// Cómo se suele coger el mando en cada juego. Si no está aquí, con Nunchuk, que es lo más normal.
+// Qué mando de Wii le va a cada juego, por las tres primeras letras de su código (la cuarta es la región).
+// Si admite el clásico se usa ese: va con dos palancas y no hace falta apuntar ni mover nada. Si no está aquí, con
+// Nunchuk, que es lo más normal.
 static int DefaultWiiMode(const std::string &code) {
-	static const std::map<std::string, int> modes = {
-		{ "SMN", WII_SIDEWAYS }, { "SUK", WII_SIDEWAYS }, { "R8P", WII_SIDEWAYS }, { "SF8", WII_SIDEWAYS }, { "RWL", WII_SIDEWAYS },
-		{ "RSP", WII_UPRIGHT }, { "RHA", WII_UPRIGHT }, { "RZT", WII_UPRIGHT }, { "RHD", WII_UPRIGHT }, { "SUP", WII_UPRIGHT },
+	static const std::set<std::string> classic = {
+		"RBR", "RBX", "SC7", "SM8", "RDG", "R2D", "RDB", "RDS", "DBS", "RDP", "RDX", "RDY", "RDZ", "RES", "REY", "R4R", "RF9", "RY9", "S3F", "SEL",
+		"SI3", "SQV", "SVH", "RFF", "RFE", "RGL", "RIJ", "RGM", "R3N", "RG2", "R84", "RMC", "RL8", "RMP", "RKM", "DMH", "RMH", "ROM", "RSF", "RQG",
+		"RNE", "RNX", "RNY", "SNX", "RX9", "R7O", "SH3", "R7E", "RUY", "RPO", "R2W", "RWE", "S2P", "S3I", "SPV", "SUX", "RPG", "RB4", "RBH", "RE4",
+		"RUF", "SO3", "RSS", "S3H", "SB3", "RJZ", "RNC", "SNC", "RSV", "R8I", "RSB", "R2J", "S2T", "S3T", "S5K", "STJ", "RF7", "STK", "R2T", "STE",
+		"SLS", "KLS", "RTW", "RKA", "RXA", "SMR", "SW6", "S3X", "S2W", "RHI", "SX4", "SJB", "R96", "SBL", "SX3", "RKF", "RML", "RPJ", "RC8", "R3R",
+		"RPB" };
+	static const std::set<std::string> sideways = {
+		"SMN", "DAK", "SUK", "R8P", "SF8", "RWL", "S72", "SVM", "REX", "RX3", "RSR", "RK5", "SOJ", "R3O", "R3M", "SSQ", "RS9", "R7P" };
+	static const std::set<std::string> upright = {
+		"RSP", "RZT", "SP2", "RHA", "SC8", "SUP", "RFN", "RFP", "ROD", "RM8", "SOM", "RTZ", "RYW", "RBK", "RYB", "R2Q", "RCC", "RWK", "SBW", "SQK",
+		"SDN", "SD2", "SDZ", "SE3", "SE8", "S5E", "S2U", "S5D", "RHD", "RHO", "RGS", "R4E", "RFB", "RCG", "RG9", "S2C", "R6W", "RBP", "RMF", "SAB",
+		"SBK", "R22", "SK3" };
+	const std::string game = code.substr(0, 3);
+	return classic.count(game) ? WII_CLASSIC : sideways.count(game) ? WII_SIDEWAYS : upright.count(game) ? WII_UPRIGHT : WII_NUNCHUK;
+}
+
+// El idioma en el que se pide que salgan los juegos. Si no se ha elegido, el del iPhone.
+static std::string GameLanguage(const json::JsonGet &root) {
+	const json::JsonGet sys = root.getDict("sys");
+	const std::string chosen = sys ? sys.getStringOr("lang", "auto") : "auto";
+	const std::string language = chosen == "auto" ? System_GetProperty(SYSPROP_LANGREGION).substr(0, 2) : chosen;
+	return language.size() == 2 ? language : "en";
+}
+static int PSPLanguage(const std::string &language) {
+	static const std::map<std::string, int> languages = {
+		{ "ja", 0 }, { "en", 1 }, { "fr", 2 }, { "es", 3 }, { "de", 4 }, { "it", 5 }, { "nl", 6 }, { "pt", 7 }, { "ru", 8 }, { "ko", 9 }, { "zh", 11 },
 	};
-	const auto found = modes.find(code.substr(0, 3));
-	return found == modes.end() ? WII_NUNCHUK : found->second;
+	const auto found = languages.find(language);
+	return found == languages.end() ? 1 : found->second;
 }
 
 static const char *ConsoleOf(IdentifiedFileType type, const std::string &extension) {
@@ -1538,7 +1572,7 @@ bool DeleteSaves(const std::string &gameId, const std::string &profile) {
 // ---- Jugar ----
 
 // Donde haya puesto el jugador ese botón, o su sitio de siempre.
-static void TouchPosition(const json::JsonGet &positions, const char *name, float x, float y, float xy[3], int *shape = nullptr) {
+static void TouchPosition(const json::JsonGet &positions, const char *name, float x, float y, float xy[3], int *shape = nullptr, bool *gone = nullptr) {
 	xy[0] = x;
 	xy[1] = y;
 	xy[2] = 1.0f;  // Su tamaño, aparte del general.
@@ -1551,7 +1585,11 @@ static void TouchPosition(const json::JsonGet &positions, const char *name, floa
 				xy[i] = i < 2 ? std::clamp(number, 0.02f, 0.98f) : std::clamp(number, 0.5f, 2.0f);
 				i++;
 			} else if (i == 3 && shape && value->value.getTag() == JSON_NUMBER) {
-				*shape = std::clamp((int)value->value.toNumber(), 0, SHAPE_COUNT - 1);
+				const int number = std::max(0, (int)value->value.toNumber());
+				*shape = std::clamp(number % GONE, 0, SHAPE_COUNT - 1);
+				if (gone) {
+					*gone = number >= GONE;
+				}
 				i++;
 			}
 		}
@@ -1578,12 +1616,22 @@ static void ApplyTouch(const json::JsonGet &touch) {
 		button->x = x;
 		button->y = y;
 		float xy[3];
-		TouchPosition(positions, name, x, y, xy);
+		int shape = 0;
+		bool gone = false;
+		static std::set<std::string> hidden;
+		TouchPosition(positions, name, x, y, xy, &shape, &gone);
+		if (gone) {
+			button->show = false;
+			hidden.insert(name);
+		} else if (hidden.erase(name)) {
+			button->show = true;  // Solo se vuelve a poner lo que se quitó desde aquí.
+		}
 		button->x = xy[0];
 		button->y = xy[1];
 		button->scale = PSP_SCALE * size * xy[2];
 	}
 	g_pspTouchSize = size;
+	SetDpadStick(touch && touch.getBoolOr("dps", false));
 }
 
 // El editor de PPSSPP, el que sale en la pausa de PSP.
@@ -1599,7 +1647,7 @@ void PSPTouchEdited(const TouchControlConfig &config) {
 		{ "ls", &config.touchAnalogStick }, { "se", &config.touchSelectKey }, { "st", &config.touchStartKey },
 	};
 	for (const auto &[name, pos] : buttons) {
-		edit.buttons.push_back({ name, pos->x, pos->y, pos->scale / (PSP_SCALE * g_pspTouchSize) });
+		edit.buttons.push_back({ name, pos->x, pos->y, pos->scale / (PSP_SCALE * g_pspTouchSize), pos->show ? 0 : GONE });
 	}
 	TouchEdited(edit);
 }
@@ -1620,6 +1668,7 @@ static CoreSettings CoreSettingsFor(const System *system, const char *console, c
 			system = WiiSystem(mode);
 			console = SystemName(system);
 			const json::JsonGet tilt = ProfileConsole(reader, profile, "wii", "t");
+			core.tiltSpeed = std::clamp(tilt ? tilt.getInt("vel", 100) : 100, 25, 300) / 100.0f;
 			core.tilt = tilt ? tilt.getBoolOr(console, mode == WII_SIDEWAYS) : mode == WII_SIDEWAYS;
 		}
 		// Los botones de un solo juego se guardan aparte para cada manera.
@@ -1661,6 +1710,7 @@ static CoreSettings CoreSettingsFor(const System *system, const char *console, c
 	json::JsonGet touch(JSON_NULL), positions(JSON_NULL), upright(JSON_NULL);
 	if (reader.ok()) {
 		const json::JsonGet root = reader.root();
+		core.language = GameLanguage(root);
 		if (const json::JsonGet g = root.getDict("g")) {
 			core.scale = std::clamp(atoi(g.getStringOr("res", "2x")), 1, 4);
 			core.hires = core.scale > 1;
@@ -1684,6 +1734,7 @@ static CoreSettings CoreSettingsFor(const System *system, const char *console, c
 	}
 	if (touch) {
 		core.touchSize = std::clamp(touch.getInt("size", 100), 60, 150) / 100.0f;
+		core.padStick = touch.getBoolOr("dps", false);
 		core.touchOpacity = std::clamp(touch.getInt("op", 75), 10, 100) / 100.0f;
 		positions = touch.getDict("pos");
 		upright = touch.getDict("posv");
@@ -1713,7 +1764,7 @@ static CoreSettings CoreSettingsFor(const System *system, const char *console, c
 		const TouchPlace *places = TouchPlaces(system, portrait != 0);
 		for (int i = 0; i < TOUCH_BUTTONS; i++) {
 			float place[3];
-			TouchPosition(portrait ? upright : positions, places[i].name, places[i].x, places[i].y, place, &core.buttons[portrait].shape[i]);
+			TouchPosition(portrait ? upright : positions, places[i].name, places[i].x, places[i].y, place, &core.buttons[portrait].shape[i], &core.buttons[portrait].gone[i]);
 			core.buttons[portrait].pos[i][0] = place[0];
 			core.buttons[portrait].pos[i][1] = place[1];
 			core.buttons[portrait].scale[i] = place[2];
@@ -1729,6 +1780,7 @@ static void ApplySettings(const std::string &profile, const std::string &gameId)
 		return;
 	}
 	const json::JsonGet root = reader.root();
+	g_Config.iLanguage = PSPLanguage(GameLanguage(root));
 	if (const json::JsonGet g = root.getDict("g")) {
 		SetGlassButtons(strcmp(g.getStringOr("btn", "Cristal"), "Clásico") != 0);
 		g_Config.iTouchButtonStyle = GlassButtons() ? 2 : 1;  // El 2 se enciende al pulsar.

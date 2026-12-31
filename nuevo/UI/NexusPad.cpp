@@ -115,11 +115,59 @@ void PadGravity(float out[3]) {
 		out[i] = g_gravity[i];
 	}
 }
+
+static std::mutex g_turnLock;
+static float g_turn[2][2];       // El iPhone y el mando.
+static double g_turnTime[2]{};
+
+static void Turn(int who, float right, float up, double timestamp) {
+	std::lock_guard<std::mutex> guard(g_turnLock);
+	const double passed = timestamp - g_turnTime[who];
+	g_turnTime[who] = timestamp;
+	// Quieto en la mano nunca da cero justo: sin esto el puntero se iría solo.
+	if (passed <= 0.0 || passed > 0.1 || std::hypot(right, up) < 0.02f) {
+		return;
+	}
+	g_turn[who][0] += right * (float)passed;
+	g_turn[who][1] += up * (float)passed;
+}
+
+void AddTurn(float x, float y, float z, double timestamp) {
+	float up[3];
+	PadGravity(up);
+	const float length = std::sqrt(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]), flat = std::hypot(up[0], up[1]);
+	if (length < 2.0f) {
+		return;
+	}
+	// A los lados es girar alrededor de la vertical, y arriba o abajo alrededor del borde de abajo de la pantalla.
+	// Sacándolo de la gravedad da igual cómo se tenga el iPhone: de pie, tumbado hacia un lado o hacia el otro.
+	static float side[2] = { 1.0f, 0.0f };
+	if (flat > 0.2f * length) {
+		side[0] = up[1] / flat;
+		side[1] = -up[0] / flat;
+	}
+	Turn(0, -(x * up[0] + y * up[1] + z * up[2]) / length, x * side[0] + y * side[1], timestamp);
+}
+
+void AddPadTurn(float right, float up, double timestamp) { Turn(1, right, up, timestamp); }
+
+bool TakeTurn(float out[2]) {
+	std::lock_guard<std::mutex> guard(g_turnLock);
+	const int who = g_inUse ? 1 : 0;
+	memcpy(out, g_turn[who], sizeof(g_turn[who]));
+	memset(g_turn, 0, sizeof(g_turn));
+	return out[0] != 0.0f || out[1] != 0.0f;
+}
+
 void PadWiiGame(bool playing) { g_wiiGame = playing; }
 bool PadBlocked() { return g_wiiRemote && !g_wiiGame; }
 
 bool PadInUse() { return g_inUse; }
 void PadTouched() { g_inUse = false; }
+static std::atomic<bool> g_dpadStick{false};
+void SetDpadStick(bool stick) { g_dpadStick = stick; }
+bool DpadStick() { return g_dpadStick; }
+
 void PadStartGame() { g_inUse = !PadNow().name.empty(); }
 
 void PadSettings(const std::string &kind, bool show, float rumble) {
