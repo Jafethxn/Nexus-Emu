@@ -10,7 +10,7 @@ JOBS=$(sysctl -n hw.ncpu 2>/dev/null || nproc)
 # Sin argumentos los hace todos. Si uno falla, la app sale igual con los demás y avisa al abrir un juego de esa consola.
 if [ -z "$1" ]; then
   rm -rf fuentes Frameworks && mkdir fuentes Frameworks
-  for motor in ps1 nes snes nds gb; do
+  for motor in ps1 nes snes n64 nds gb; do
     bash motores.sh $motor || echo "AVISO: el motor de $motor no se ha podido compilar"
   done
   ls -la Frameworks
@@ -23,7 +23,7 @@ traer() {  # carpeta, repositorio, versión
     cd "fuentes/$1"
     git remote add origin "https://github.com/$2.git"
     git fetch -q --depth 1 origin "$3" && git checkout -q FETCH_HEAD
-    git submodule update -q --init --recursive --depth 1
+    [ ! -f .gitmodules ] || git submodule update -q --init --recursive --depth 1
     [ ! -f "../../motores/$1.patch" ] || git apply --whitespace=nowarn "../../motores/$1.patch"
     # Piden iOS 5 u 8, que Xcode ya no admite.
     find . -maxdepth 1 -name 'Makefile*' | while read -r f; do
@@ -56,6 +56,12 @@ snes)
   traer bsnes-libretro libretro/bsnes-libretro 8bed8ea19c7b052daba8dd78cb456d29a4718988
   make -C fuentes/bsnes-libretro -j"$JOBS" platform=ios-arm64
   guardar fuentes/bsnes-libretro/bsnes_libretro_ios.dylib bsnes_libretro
+  ;;
+n64)
+  echo "== Nintendo 64: Mupen64Plus-Next"
+  traer mupen64plus-libretro-nx libretro/mupen64plus-libretro-nx 8623e490a8773fcb6c10f424cebbdb0ac44e88ea
+  make -C fuentes/mupen64plus-libretro-nx -j"$JOBS" platform=ios-arm64 HAVE_PARALLEL_RSP=0 HAVE_PARALLEL_RDP=0
+  guardar fuentes/mupen64plus-libretro-nx/mupen64plus_next_libretro_ios.dylib mupen64plus_next_libretro
   ;;
 nds)
   echo "== Nintendo DS: melonDS"

@@ -1,0 +1,95 @@
+diff --git a/custom/dependencies/libpng/pngpriv.h b/custom/dependencies/libpng/pngpriv.h
+index 7216050..591cac8 100644
+--- a/custom/dependencies/libpng/pngpriv.h
++++ b/custom/dependencies/libpng/pngpriv.h
+@@ -509,7 +509,7 @@
+ #  include <float.h>
+ 
+ #  if (defined(__MWERKS__) && defined(macintosh)) || defined(applec) || \
+-    defined(THINK_C) || defined(__SC__) || defined(TARGET_OS_MAC)
++    defined(THINK_C) || defined(__SC__)
+    /* We need to check that <math.h> hasn't already been included earlier
+     * as it seems it doesn't agree with <fp.h>, yet we should really use
+     * <fp.h> if possible.
+diff --git a/custom/dependencies/libzlib/zutil.h b/custom/dependencies/libzlib/zutil.h
+index 24ab06b..0b74a70 100644
+--- a/custom/dependencies/libzlib/zutil.h
++++ b/custom/dependencies/libzlib/zutil.h
+@@ -118,7 +118,7 @@ extern z_const char * const z_errmsg[10]; /* indexed by 2-zlib_error */
+ #  endif
+ #endif
+ 
+-#if defined(MACOS) || defined(TARGET_OS_MAC)
++#if defined(MACOS)
+ #  define OS_CODE  0x07
+ #  ifndef Z_SOLO
+ #    if defined(__MWERKS__) && __dest_os != __be_os && __dest_os != __win32_os
+diff --git a/libretro-common/include/compat/zlib/zutil.h b/libretro-common/include/compat/zlib/zutil.h
+index bc67f5a..10612ba 100644
+--- a/libretro-common/include/compat/zlib/zutil.h
++++ b/libretro-common/include/compat/zlib/zutil.h
+@@ -124,7 +124,7 @@ extern char z_errmsg[10][21]; /* indexed by 2-zlib_error */
+ #  endif
+ #endif
+ 
+-#if defined(MACOS) || defined(TARGET_OS_MAC)
++#if defined(MACOS)
+ #  define OS_CODE  0x07
+ #  ifndef Z_SOLO
+ #    if defined(__MWERKS__) && __dest_os != __be_os && __dest_os != __win32_os
+diff --git a/libretro-common/include/compat/zutil.h b/libretro-common/include/compat/zutil.h
+index bce9a48..5772bdd 100644
+--- a/libretro-common/include/compat/zutil.h
++++ b/libretro-common/include/compat/zutil.h
+@@ -124,7 +124,7 @@ extern char z_errmsg[10][21]; /* indexed by 2-zlib_error */
+ #  endif
+ #endif
+ 
+-#if defined(MACOS) || defined(TARGET_OS_MAC)
++#if defined(MACOS)
+ #  define OS_CODE  0x07
+ #  ifndef Z_SOLO
+ #    if defined(__MWERKS__) && __dest_os != __be_os && __dest_os != __win32_os
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index 4a9f129..fe446ae 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -2277,8 +2277,11 @@ void retro_cheat_set(unsigned index, bool enabled, const char* codeLine)
+     cheat_set_enabled(&g_cheat_ctx, name, enabled);
+ }
+ 
++unsigned nexus_returns = 0;
++
+ void retro_return(void)
+ {
++    nexus_returns++;
+     if(!(current_rdp_type == RDP_PLUGIN_GLIDEN64 && EnableThreadedRenderer))
+     {
+        co_switch(retro_thread);
+diff --git a/mupen64plus-core/src/device/r4300/cached_interp.c b/mupen64plus-core/src/device/r4300/cached_interp.c
+index b46d99a..f8215f2 100644
+--- a/mupen64plus-core/src/device/r4300/cached_interp.c
++++ b/mupen64plus-core/src/device/r4300/cached_interp.c
+@@ -984,10 +984,22 @@ void invalidate_cached_code_hacktarux(struct r4300_core* r4300, uint32_t address
+     }
+ }
+ 
++/* Nexus Emu: un programa que no enciende la imagen no devolvia nunca el control, y la app se quedaba parada. */
++extern unsigned nexus_returns;
++void retro_return(void);
++
+ void run_cached_interpreter(struct r4300_core* r4300)
+ {
++    unsigned turns = 0, before = 0;
+     while (!*r4300_stop(r4300))
+     {
++        if (++turns >= 12000000)
++        {
++            turns = 0;
++            if (nexus_returns == before)
++                retro_return();
++            before = nexus_returns;
++        }
+ #ifdef COMPARE_CORE
+         if ((*r4300_pc_struct(r4300))->ops == cached_interp_FIN_BLOCK && ((*r4300_pc_struct(r4300))->addr < 0x80000000 || (*r4300_pc_struct(r4300))->addr >= 0xc0000000))
+             virtual_to_physical_address(r4300, (*r4300_pc_struct(r4300))->addr, 2);

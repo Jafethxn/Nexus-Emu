@@ -166,10 +166,10 @@ index 7b07a7c..d626d76 100644
  		} else {
  			g_resampler.PushSamples(audio, numSamples, volume);
 diff --git a/UI/CMakeLists.txt b/UI/CMakeLists.txt
-index 2d86374..76b2e66 100644
+index 2d86374..2a973d7 100644
 --- a/UI/CMakeLists.txt
 +++ b/UI/CMakeLists.txt
-@@ -55,6 +55,18 @@ list(APPEND UISource
+@@ -55,6 +55,20 @@ list(APPEND UISource
  	GameInfoCache.cpp
  	IAPScreen.cpp
  	IAPScreen.h
@@ -183,6 +183,8 @@ index 2d86374..76b2e66 100644
 +	NexusPatch.cpp
 +	NexusGlass.h
 +	NexusGlass.cpp
++	NexusGL.h
++	NexusGL.cpp
 +	NexusReport.h
 +	NexusReport.cpp
  	MainScreen.h
@@ -636,7 +638,7 @@ index b7fbf18..12cdfa3 100644
  		if (!GenerateUIAtlasImage(atlas, dpiScale, &g_cachedUIAtlasImage, draw->GetDeviceCaps().maxTextureSize, imageIDs.data(), imageIDs.size())) {
  			ERROR_LOG(Log::G3D, "Failed to generate UI atlas!");
 diff --git a/ios/AppDelegate.mm b/ios/AppDelegate.mm
-index 706f9a6..4dd36e6 100644
+index 706f9a6..ed1eed4 100644
 --- a/ios/AppDelegate.mm
 +++ b/ios/AppDelegate.mm
 @@ -20,6 +20,8 @@
@@ -652,7 +654,7 @@ index 706f9a6..4dd36e6 100644
  
  #if !PPSSPP_PLATFORM(TVOS)
  - (UIInterfaceOrientationMask)application:(UIApplication *)application supportedInterfaceOrientationsForWindow:(UIWindow *)window {
-+	// El menú, la PSP y la Vita van en horizontal. Los demás juegos, como se ponga el iPhone.
++	// El menú y la PSP van en horizontal. Los demás juegos, como se ponga el iPhone.
 +	return Nexus::PortraitAllowed() ? UIInterfaceOrientationMaskAllButUpsideDown : UIInterfaceOrientationMaskLandscape;
  	if (!System_GetPropertyBool(SYSPROP_CAN_RESTRICT_ORIENTATION)) {
  		// The setting is hidden, so don't act on a value left over from before.

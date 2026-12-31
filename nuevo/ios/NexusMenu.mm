@@ -12,6 +12,7 @@
 #include "Common/File/Path.h"
 #include "Common/Log.h"
 #include "UI/NexusBridge.h"
+#include "UI/NexusCore.h"
 #include "UI/NexusPad.h"
 
 static NSString *const kScheme = @"nexus";
@@ -81,6 +82,10 @@ static std::string FromJS(id value) {
 		_web.allowsLinkPreview = NO;
 		[self lockZoom];
 		[_web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"nexus://app/menu.html"]]];
+		// iOS cierra las apps que dibujan con OpenGL sin estar delante, así que el juego para antes de irse.
+		NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+		[center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *) { Nexus::CoreSleep(true); }];
+		[center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *) { Nexus::CoreSleep(false); }];
 	}
 	_web.frame = controller.view.bounds;
 	[controller.view addSubview:_web];

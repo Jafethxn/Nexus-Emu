@@ -14,11 +14,11 @@ class Screen;
 namespace Nexus {
 
 struct System;  // Una consola.
-// Por el nombre que usa el menú: ps1, nes, snes, gb, gba, nds. nullptr si no es de las de aquí.
+// Por el nombre que usa el menú: ps1, nes, snes, n64, gb, gba, nds. nullptr si no es de las de aquí.
 const System *FindSystem(std::string_view name);
 const char *SystemFolder(const System *system);
 
-constexpr int TOUCH_BUTTONS = 14;
+constexpr int TOUCH_BUTTONS = 17;
 // Los sitios de serie. En el orden de TouchButton, en NexusCore.cpp.
 struct TouchPlace { const char *name; float x, y; };
 const TouchPlace *TouchPlaces(const System *system, bool portrait);
@@ -56,8 +56,9 @@ struct CoreSettings {
 	// Centro de cada botón, de 0 a 1, en el orden de TouchPlaces. En horizontal y en vertical.
 	struct Buttons {
 		float pos[TOUCH_BUTTONS][2]{};
-		float scale[TOUCH_BUTTONS]{ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
+		float scale[TOUCH_BUTTONS];
 		int shape[TOUCH_BUTTONS]{};  // De TouchShape.
+		Buttons() { for (float &one : scale) one = 1.0f; }
 	} buttons[2];
 	ScreenSpot screens[LAYOUTS][2];
 };
@@ -65,6 +66,8 @@ struct CoreSettings {
 Screen *CreateCoreScreen(const CoreSettings &settings);
 // Los ajustes de ahora para el juego que ya está abierto. En NexusBridge.cpp.
 CoreSettings RefreshCoreSettings(const CoreSettings &old);
+// La app deja de estar delante: iOS la cierra si algún motor sigue dibujando. Espera a que pare.
+void CoreSleep(bool asleep);
 // La foto de un punto va a su lado.
 Path PointPhoto(const Path &point);
 

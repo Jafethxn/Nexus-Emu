@@ -3,7 +3,7 @@ let pz=null,psec='seguir';
 const flush=()=>{clearTimeout(saveT);const j=JSON.stringify(S);try{localStorage.nexus1=j}catch{}host({t:'state',data:j})};
 const tell=(a,n=0)=>host({t:'pause',a,n});
 const ZOOM={psp:['Original','Completa','Estirada']};
-const PSEC=()=>{const d=pz.discs>1,m=pz.c!=='vita';return[['seguir','Seguir jugando','play'],['puntos','Puntos guardados','save'],['ctl','Controles','pad'],['pan','Pantalla','mon'],...(m?[['tru','Trucos','mods']]:[]),['son','Sonido','snd'],...(d?[['dis','Cambiar de disco','ps1']]:[]),['otra','Reiniciar','redo'],['salir','Salir al menú','exit']]};
+const PSEC=()=>{const d=pz.discs>1,m=true;return[['seguir','Seguir jugando','play'],['puntos','Puntos guardados','save'],['ctl','Controles','pad'],['pan','Pantalla','mon'],...(m?[['tru','Trucos','mods']]:[]),['son','Sonido','snd'],...(d?[['dis','Cambiar de disco','ps1']]:[]),['otra','Reiniciar','redo'],['salir','Salir al menú','exit']]};
 // Un valor entre flechas. Tocar la mitad izquierda va hacia atrás, y la derecha hacia delante.
 const stp=(l,s,k,vs,v,f=x=>x)=>{const i=vs.findIndex(x=>x===v);return `<div class="prow"><span><b>${l}</b><small>${s}</small></span><button class="stp" data-st="${k}" data-v='${esc(JSON.stringify(vs))}' data-at="${i}" aria-label="${l}: ${f(v)}"><i class="${i>0?'':'no'}">‹</i><span>${f(v)}</span><i class="${i<vs.length-1?'':'no'}">›</i></button></div>`};
 const btn=(l,s,a,t)=>`<div class="prow"><span><b>${l}</b><small>${s}</small></span><button class="pb mini" data-pa="${a}">${t}</button></div>`;

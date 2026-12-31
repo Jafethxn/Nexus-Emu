@@ -523,7 +523,7 @@ static const char *ConsoleOf(IdentifiedFileType type, const std::string &extensi
 		break;
 	}
 	static const std::map<std::string, const char *> cartridges = {
-		{ ".vpk", "vita" }, { ".nes", "nes" }, { ".sfc", "snes" }, { ".smc", "snes" }, { ".gb", "gb" }, { ".gbc", "gb" }, { ".gba", "gba" }, { ".nds", "nds" },
+		{ ".nes", "nes" }, { ".sfc", "snes" }, { ".smc", "snes" }, { ".z64", "n64" }, { ".n64", "n64" }, { ".v64", "n64" }, { ".gb", "gb" }, { ".gbc", "gb" }, { ".gba", "gba" }, { ".nds", "nds" },
 	};
 	auto cartridge = cartridges.find(extension);
 	if (cartridge != cartridges.end()) {
@@ -537,7 +537,7 @@ static const char *ConsoleOf(IdentifiedFileType type, const std::string &extensi
 
 static void FindGames(const Path &dir, int depth, std::vector<File::FileInfo> *out) {
 	std::vector<File::FileInfo> files;
-	File::GetFilesInDir(dir, &files, "iso:cso:chd:pbp:vpk:cue:bin:img:ccd:mds:mdf:nes:sfc:smc:gb:gbc:gba:nds:");
+	File::GetFilesInDir(dir, &files, "iso:cso:chd:pbp:cue:bin:img:ccd:mds:mdf:nes:sfc:smc:z64:n64:v64:gb:gbc:gba:nds:");
 	std::set<std::string> sheets;  // Los archivos que describen un disco, sin la extensión.
 	for (const auto &file : files) {
 		const std::string extension = file.fullName.GetFileExtension();
@@ -772,7 +772,7 @@ std::string LibraryJSON() {
 	}
 	// Lo que se copie suelto en la carpeta de la app desde Archivos.
 	std::vector<File::FileInfo> loose;
-	File::GetFilesInDir(g_base, &loose, "iso:cso:chd:pbp:nes:sfc:smc:gb:gbc:gba:nds:");
+	File::GetFilesInDir(g_base, &loose, "iso:cso:chd:pbp:nes:sfc:smc:z64:n64:v64:gb:gbc:gba:nds:");
 	for (const auto &file : loose) {
 		if (!file.isDirectory) {
 			files.push_back(file);
@@ -1053,8 +1053,8 @@ static int ExtractDisc(const Path &archive, bool sevenZip) {
 std::string ImportFile(const Path &file) {
 	const std::string extension = file.GetFileExtension();
 	const std::string name = file.GetFilename();
-	static const std::set<std::string> games = { ".iso", ".cso", ".chd", ".pbp", ".vpk", ".cue", ".bin", ".img", ".ccd", ".sub", ".mds", ".mdf",
-		".nes", ".sfc", ".smc", ".gb", ".gbc", ".gba", ".nds" };
+	static const std::set<std::string> games = { ".iso", ".cso", ".chd", ".pbp", ".cue", ".bin", ".img", ".ccd", ".sub", ".mds", ".mdf",
+		".nes", ".sfc", ".smc", ".z64", ".n64", ".v64", ".gb", ".gbc", ".gba", ".nds" };
 	const bool archive = extension == ".zip" || extension == ".7z";
 	if (extension == ".rar") {
 		return "Nexus Emu no abre archivos .rar. Descomprímelo en Archivos y añade el juego.";

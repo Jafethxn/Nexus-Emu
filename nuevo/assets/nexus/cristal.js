@@ -100,7 +100,7 @@ precision highp float;in vec2 q;out vec4 o;uniform sampler2D T;uniform vec4 Lr;u
   const goC=(()=>{const L=me().look,s=Math.min(1,(L.s*1.5+14)/100),f=k=>{k=(k+L.h/30)%12;return Math.min(1,(.8-s*.2*Math.max(-1,Math.min(k-3,9-k,1)))*1.12)};return[f(0),f(8),f(4)]})();   // El color de Jugar, el mismo que --go.
   const L=me().look,u=glP.u,box=root.classList.contains('pausing')?$('#pause'):$('#app');gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.enable(gl.SCISSOR_TEST);gl.useProgram(glP.p);
   gl.uniform2f(u.S,cv.width,cv.height);gl.uniform1f(u.D,D);gl.uniform1f(u.refr,(L.gr??70)/70);gl.uniform1f(u.edge,(L.ge??70)/70);gl.uniform2f(u.P,lx*D,ly*D);
-  for(const e of box.querySelectorAll(SEL)){if(!seen(e)||e.matches('[data-nin],[data-col]'))continue;const b=e.getBoundingClientRect();if(b.width<8||b.height<8||b.bottom<0||b.top>H||b.right<0||b.left>W)continue;
+  for(const e of box.querySelectorAll(SEL)){if(!seen(e)||e.id==='info'&&!e.childElementCount||e.matches('[data-nin],[data-col]'))continue;const b=e.getBoundingClientRect();if(b.width<8||b.height<8||b.bottom<0||b.top>H||b.right<0||b.left>W)continue;
    const s=getComputedStyle(e),big=/^(info|subs|panel|pmain)$/.test(e.id),r=Math.min(parseFloat(s.borderTopLeftRadius)||0,b.width/2,b.height/2),ce=e.parentElement?.closest(CLIP),cb=ce?.getBoundingClientRect(),m=ce?.id==='plist'?12:0,cp=cb&&{left:cb.left-m,top:cb.top-m,right:cb.right+m,bottom:cb.bottom+m},pad=16;
    const x0=Math.max(0,b.left-pad,cp?cp.left:0),y0=Math.max(0,b.top-pad,cp?cp.top:0),x1=Math.min(W,b.right+pad,cp?cp.right:W),y1=Math.min(H,b.bottom+pad,cp?cp.bottom:H);if(x1<=x0||y1<=y0)continue;
    gl.scissor(Math.floor(x0*D),Math.floor((H-y1)*D),Math.ceil((x1-x0)*D),Math.ceil((y1-y0)*D));

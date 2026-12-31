@@ -39,6 +39,7 @@
 #include "Core/System.h"
 #include "UI/NexusBridge.h"
 #include "UI/NexusCore.h"
+#include "UI/NexusGL.h"
 #include "UI/NexusPad.h"
 #include "UI/NexusGlass.h"
 #include "UI/NexusPatch.h"
@@ -50,11 +51,13 @@ namespace Nexus {
 
 // ---- Las consolas ----
 
-enum TouchButton { TB_L1, TB_L2, TB_R1, TB_R2, TB_DPAD, TB_FACE, TB_LEFT, TB_RIGHT, TB_SELECT, TB_START, TB_X, TB_A, TB_B, TB_Y, TB_MENU, TB_COUNT };
+enum TouchButton { TB_L1, TB_L2, TB_R1, TB_R2, TB_DPAD, TB_FACE, TB_LEFT, TB_RIGHT, TB_SELECT, TB_START, TB_X, TB_A, TB_B, TB_Y, TB_NA, TB_NB, TB_Z, TB_MENU, TB_COUNT };
 // TB_FACE no se ve: es el centro de A, B, X e Y mientras no se muevan por separado. Los nombres son los de libretro (en PS1, X es el triángulo).
+// En Nintendo 64 esos cuatro son los botones C, y TB_NA, TB_NB y TB_Z son A, B y Z.
+enum { C_UP = 16, C_RIGHT, C_DOWN, C_LEFT };  // Para el motor van en la palanca derecha.
 static constexpr uint32_t Bit(int id) { return 1u << id; }
 
-enum class Faces { SHAPES, FOUR, TWO };
+enum class Faces { SHAPES, FOUR, TWO, C };
 
 typedef std::vector<std::pair<const char *, const char *>> Options;
 
@@ -68,6 +71,7 @@ struct System {
 	bool twoScreens;
 	Options options;     // Lo que no esté aquí, como venga de serie.
 	TouchPlace places[TOUCH_BUTTONS];
+	bool gl = false;     // Dibuja con OpenGL.
 };
 
 static constexpr uint32_t BASIC = Bit(TB_DPAD) | Bit(TB_FACE) | Bit(TB_A) | Bit(TB_B) | Bit(TB_SELECT) | Bit(TB_START);
@@ -77,15 +81,20 @@ static constexpr uint32_t FOUR_FACES = SHOULDERS | Bit(TB_X) | Bit(TB_Y);
 // Los sitios son los mismos que LAY en assets/nexus/ajustes.js.
 #define PLACES(l, r, dp, bt, y) { { "l", l, 0.08f }, { "l2", 0.185f, 0.08f }, { "r", r, 0.08f }, { "r2", 0.815f, 0.08f }, { "dp", dp, y }, \
 	{ "bt", bt, y }, { "ls", 0.09f, 0.82f }, { "rs", 0.91f, 0.82f }, { "se", 0.24f, 0.94f }, { "st", 0.76f, 0.94f }, \
-	{ "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 } }
+	{ "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0, 0 }, { "nb", 0, 0 }, { "z", 0, 0 } }
 
 static const System g_systems[] = {
-	{ "ps1", "PS1", "pcsx_rearmed_libretro", Bit(TB_MENU) - 1, Faces::SHAPES, 4.0f / 3.0f, false, {
+	{ "ps1", "PS1", "pcsx_rearmed_libretro", Bit(TB_NA) - 1, Faces::SHAPES, 4.0f / 3.0f, false, {
 		{ "pcsx_rearmed_rgb32_output", "enabled" }, { "pcsx_rearmed_memcard2", "none" }, { "pcsx_rearmed_vibration", "disabled" },
 		{ "pcsx_rearmed_display_fps_v2", "disabled" }, { "pcsx_rearmed_frameskip_type", "disabled" }, { "pcsx_rearmed_drc", "disabled" },
 	}, PLACES(0.07f, 0.93f, 0.09f, 0.91f, 0.46f) },
 	{ "nes", "NES", "fceumm_libretro", BASIC, Faces::TWO, 4.0f / 3.0f, false, {}, PLACES(0.10f, 0.90f, 0.10f, 0.90f, 0.60f) },
 	{ "snes", "SNES", "bsnes_libretro", FOUR_FACES, Faces::FOUR, 4.0f / 3.0f, false, {}, PLACES(0.10f, 0.90f, 0.10f, 0.90f, 0.55f) },
+	{ "n64", "N64", "mupen64plus_next_libretro", FOUR_FACES & ~(Bit(TB_SELECT)) | Bit(TB_LEFT) | Bit(TB_NA) | Bit(TB_NB) | Bit(TB_Z), Faces::C, 4.0f / 3.0f, false, {
+		{ "mupen64plus-cpucore", "cached_interpreter" }, { "mupen64plus-rdp-plugin", "gliden64" }, { "mupen64plus-rsp-plugin", "hle" }, { "mupen64plus-ThreadedRenderer", "False" },
+		{ "mupen64plus-aspect", "4:3" }, { "mupen64plus-EnableShadersStorage", "False" }, { "mupen64plus-EnableTextureCache", "False" }, { "mupen64plus-pak1", "memory" },
+	}, { { "l", 0.185f, 0.08f }, { "l2", 0, 0 }, { "r", 0.93f, 0.08f }, { "r2", 0, 0 }, { "dp", 0.09f, 0.82f }, { "bt", 0.905f, 0.34f }, { "ls", 0.095f, 0.45f }, { "rs", 0, 0 },
+		{ "se", 0, 0 }, { "st", 0.80f, 0.94f }, { "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0.935f, 0.80f }, { "nb", 0.862f, 0.655f }, { "z", 0.07f, 0.08f } }, true },
 	{ "gb", "GB", "mgba_libretro", BASIC, Faces::TWO, 10.0f / 9.0f, false, {}, PLACES(0.10f, 0.90f, 0.10f, 0.90f, 0.60f) },
 	{ "gba", "GBA", "mgba_libretro", SHOULDERS, Faces::TWO, 3.0f / 2.0f, false, {}, PLACES(0.10f, 0.90f, 0.10f, 0.90f, 0.60f) },
 	{ "nds", "NDS", "melonds_libretro", FOUR_FACES, Faces::FOUR, 4.0f / 3.0f, true, {
@@ -110,13 +119,15 @@ const char *const g_layoutNames[LAYOUTS] = { "h", "hm", "v", "vm" };
 // En vertical el juego va arriba y los botones debajo. Con dos pantallas queda menos sitio.
 #define UPRIGHT(l, l2, r2, r, top, dpx, y, sticks, bottom) { { "l", l, top }, { "l2", l2, top }, { "r", r, top }, { "r2", r2, top }, { "dp", dpx, y }, \
 	{ "bt", 1.0f - dpx, y }, { "ls", 0.27f, sticks }, { "rs", 0.73f, sticks }, { "se", 0.30f, bottom }, { "st", 0.70f, bottom }, \
-	{ "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 } }
+	{ "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0, 0 }, { "nb", 0, 0 }, { "z", 0, 0 } }
 
 const TouchPlace *TouchPlaces(const System *system, bool portrait) {
 	static const TouchPlace ps1[TOUCH_BUTTONS] = UPRIGHT(0.14f, 0.38f, 0.62f, 0.86f, 0.475f, 0.21f, 0.62f, 0.81f, 0.935f);
 	static const TouchPlace one[TOUCH_BUTTONS] = UPRIGHT(0.15f, 0.40f, 0.60f, 0.85f, 0.575f, 0.21f, 0.735f, 0.80f, 0.905f);
 	static const TouchPlace two[TOUCH_BUTTONS] = UPRIGHT(0.15f, 0.40f, 0.60f, 0.85f, 0.720f, 0.21f, 0.835f, 0.80f, 0.955f);
-	return !portrait ? system->places : system->twoScreens ? two : system->touch & Bit(TB_LEFT) ? ps1 : one;
+	static const TouchPlace n64[TOUCH_BUTTONS] = { { "l", 0.38f, 0.475f }, { "l2", 0, 0 }, { "r", 0.86f, 0.475f }, { "r2", 0, 0 }, { "dp", 0.22f, 0.835f }, { "bt", 0.76f, 0.585f },
+		{ "ls", 0.22f, 0.635f }, { "rs", 0, 0 }, { "se", 0, 0 }, { "st", 0.50f, 0.875f }, { "bx", 0, 0 }, { "ba", 0, 0 }, { "bb", 0, 0 }, { "by", 0, 0 }, { "na", 0.85f, 0.81f }, { "nb", 0.67f, 0.755f }, { "z", 0.14f, 0.475f } };
+	return !portrait ? system->places : system->gl ? n64 : system->twoScreens ? two : system->touch & Bit(TB_LEFT) ? ps1 : one;
 }
 
 // ---- El motor, en su propio hilo ----
@@ -192,6 +203,8 @@ enum class Order { NONE, SAVE, LOAD, RESET, DISC, CHEATS };
 Path PointPhoto(const Path &point) { return point.WithExtraExtension(".png"); }
 
 // Solo puede haber uno: los motores guardan su estado en variables globales.
+static std::atomic<bool> g_asleep{ false }, g_busy{ false };  // De CoreSleep.
+
 class Core {
 public:
 	explicit Core(const CoreSettings &settings) : settings_(settings), cheats_(settings.cheats) {}
@@ -203,7 +216,9 @@ public:
 		pthread_attr_setstacksize(&attr, 8 * 1024 * 1024);  // En iOS los hilos traen solo medio mega.
 		started_ = pthread_create(&thread_, &attr, [](void *self) -> void * {
 			SetCurrentThreadName("NexusCore");
+			g_busy = true;
 			((Core *)self)->Run();
+			g_busy = false;
 			return nullptr;
 		}, this) == 0;
 		pthread_attr_destroy(&attr);
@@ -300,13 +315,39 @@ private:
 			variable->value = settings_.hires ? "enabled" : "disabled";
 			return true;
 		}
+		if (!strcmp(variable->key, "mupen64plus-43screensize")) {
+			variable->value = settings_.hires ? "960x720" : "640x480";
+			return true;
+		}
+		if (soft_ && !strcmp(variable->key, "mupen64plus-rdp-plugin")) {
+			variable->value = "angrylion";
+			return true;
+		}
+		if (soft_ && !strcmp(variable->key, "mupen64plus-rsp-plugin")) {
+			variable->value = "cxd4";
+			return true;
+		}
 		for (const auto &[key, value] : settings_.system->options) {
 			if (!strcmp(variable->key, key)) {
 				variable->value = value;
 				return true;
 			}
 		}
-		return false;  // El resto, como venga de serie.
+		// El resto, como venga de serie. El de Nintendo 64 no se acuerda él solo de sus valores.
+		const auto found = defaults_.find(variable->key);
+		if (found != defaults_.end()) {
+			variable->value = found->second.c_str();
+			return true;
+		}
+		return false;
+	}
+
+	void Defaults(const retro_core_options_v2 *options) {
+		for (const retro_core_option_v2_definition *one = options ? options->definitions : nullptr; one && one->key; one++) {
+			if (one->default_value) {
+				defaults_[one->key] = one->default_value;
+			}
+		}
 	}
 
 	static bool OnRumble(unsigned port, enum retro_rumble_effect effect, uint16_t strength) {
@@ -354,6 +395,32 @@ private:
 		case RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE:
 			((retro_rumble_interface *)data)->set_rumble_state = &OnRumble;
 			return true;
+		case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
+			if (!self_->settings_.system->gl) {
+				return false;
+			}
+			*(unsigned *)data = 2;
+			return true;
+		case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2:
+			if (self_->settings_.system->gl) {
+				self_->Defaults((const retro_core_options_v2 *)data);
+			}
+			return self_->settings_.system->gl;
+		case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL:
+			if (self_->settings_.system->gl) {
+				self_->Defaults(((const retro_core_options_v2_intl *)data)->us);
+			}
+			return self_->settings_.system->gl;
+		case RETRO_ENVIRONMENT_SET_HW_RENDER: {
+			retro_hw_render_callback *hw = (retro_hw_render_callback *)data;
+			if (!self_->settings_.system->gl || self_->soft_ || hw->context_type != RETRO_HW_CONTEXT_OPENGLES3) {
+				return false;
+			}
+			hw->get_current_framebuffer = [] { return self_->gl_.Framebuffer(); };
+			hw->get_proc_address = [](const char *name) { return (retro_proc_address_t)OffscreenGL::Proc(name); };
+			self_->hw_ = *hw;
+			return true;
+		}
 		case RETRO_ENVIRONMENT_SET_GEOMETRY:
 			return true;
 		default:
@@ -366,8 +433,15 @@ private:
 			return;  // Igual que la anterior.
 		}
 		auto &out = self_->drawing_;
-		out.resize((size_t)width * height);
-		for (unsigned y = 0; y < height; y++) {
+		const bool drawn = data == RETRO_HW_FRAME_BUFFER_VALID;
+		if (drawn) {
+			if (!self_->gl_.Read((int)width, (int)height, &out)) {
+				return;
+			}
+		} else {
+			out.resize((size_t)width * height);
+		}
+		for (unsigned y = 0; y < height && !drawn; y++) {
 			const uint8_t *line = (const uint8_t *)data + y * pitch;
 			uint32_t *dest = out.data() + (size_t)y * width;
 			if (self_->format_ == RETRO_PIXEL_FORMAT_XRGB8888) {
@@ -594,6 +668,8 @@ private:
 			SetError(problem);
 			return;
 		}
+		// Sin OpenGL también se puede, dibujando con el procesador, aunque va más lento.
+		soft_ = settings_.system->gl && !gl_.Start();
 		api_->retro_set_environment(&Environment);
 		api_->retro_set_video_refresh(&Video);
 		api_->retro_set_audio_sample(&AudioOne);
@@ -640,6 +716,17 @@ private:
 		}
 		retro_system_av_info av{};
 		api_->retro_get_system_av_info(&av);
+		if (hw_.context_reset) {
+			rom = std::string();  // El motor ya tiene su copia.
+			if (!gl_.Frame((int)std::max(av.geometry.max_width, 960u), (int)std::max(av.geometry.max_height, 720u))) {
+				SetError("El iPhone no ha podido preparar la imagen de esta consola.");
+				api_->retro_unload_game();
+				api_->retro_deinit();
+				gl_.Stop();
+				return;
+			}
+			hw_.context_reset();
+		}
 		rate_ = av.timing.fps;
 		soundRate_ = av.timing.sample_rate;
 		System_AudioPushSamples(nullptr, 0, 0.0f);
@@ -653,15 +740,22 @@ private:
 			if (order != Order::NONE) {
 				Obey(order);
 			}
-			if (paused || time_now_d() - lastSeen > 0.5) {
+			if (paused || g_asleep || time_now_d() - lastSeen > 0.5) {
 				if (!waiting) {
 					waiting = true;
 					Rumble(0.0f);
+					gl_.Finish();
+					g_busy = false;
 					SaveCard();  // Por si iOS cierra la app mientras está detrás.
 				}
 				std::this_thread::sleep_for(std::chrono::milliseconds(8));
 				next = second = time_now_d();
 				count = 0;
+				continue;
+			}
+			g_busy = true;
+			if (g_asleep) {
+				g_busy = false;
 				continue;
 			}
 			if (waiting || total == 0) {
@@ -710,8 +804,12 @@ private:
 		SaveCard();
 		LogLine(RETRO_LOG_INFO, "fin, %d fotogramas, sonido hasta %d\n", total, peak_);
 		Rumble(0.0f);
+		if (hw_.context_destroy) {
+			hw_.context_destroy();
+		}
 		api_->retro_unload_game();
 		api_->retro_deinit();
+		gl_.Stop();
 		System_AudioPushSamples(nullptr, 0, 0.0f);
 	}
 
@@ -726,6 +824,10 @@ private:
 
 	// Solo en el hilo del motor.
 	std::vector<uint32_t> drawing_;
+	OffscreenGL gl_;
+	retro_hw_render_callback hw_{};
+	bool soft_ = false;
+	std::map<std::string, std::string> defaults_;
 	std::string card_;
 	retro_disk_control_callback disk_{};
 	double rate_ = 60.0;
@@ -755,10 +857,11 @@ Core *Core::self_;
 // ---- La pantalla ----
 
 // Anchos en partes de la pantalla. Los mismos que TB en assets/nexus/ajustes.js.
-static const float g_widths[TB_COUNT] = { 0.105f, 0.105f, 0.105f, 0.105f, 0.15f, 0.16f, 0.12f, 0.12f, 0.08f, 0.08f, 0.055f, 0.055f, 0.055f, 0.055f, 0.046f };
-static const float g_ratios[TB_COUNT] = { 0.467f, 0.467f, 0.467f, 0.467f, 1.0f, 1.0f, 1.0f, 1.0f, 0.42f, 0.42f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+static const float g_widths[TB_COUNT] = { 0.105f, 0.105f, 0.105f, 0.105f, 0.15f, 0.16f, 0.12f, 0.12f, 0.08f, 0.08f, 0.055f, 0.055f, 0.055f, 0.055f, 0.076f, 0.064f, 0.105f, 0.046f };
+static const float g_ratios[TB_COUNT] = { 0.467f, 0.467f, 0.467f, 0.467f, 1.0f, 1.0f, 1.0f, 1.0f, 0.42f, 0.42f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.467f, 1.0f };
 
 static bool IsFace(int button) { return button >= TB_X && button <= TB_Y; }
+static bool IsRound(int button) { return IsFace(button) || button == TB_NA || button == TB_NB; }
 
 // Una forma que se puede elegir al mover los botones.
 class ShapeChoice : public UI::Clickable {
@@ -1174,7 +1277,7 @@ private:
 	float Reach(int button, float x, float y) const {
 		const Bounds b = BoundsOf(button);
 		const float dx = std::fabs(x - b.centerX()) / (b.w * 0.5f), dy = std::fabs(y - b.centerY()) / (b.h * 0.5f);
-		return IsFace(button) ? std::hypot(dx, dy) : std::max(dx, dy);
+		return IsRound(button) ? std::hypot(dx, dy) : std::max(dx, dy);
 	}
 
 	int Hit(float x, float y) const {
@@ -1185,7 +1288,7 @@ private:
 				continue;
 			}
 			// Un poco más de lo que se ve, que el dedo tapa. Los de la derecha, más: entre ellos no hay huecos.
-			const float distance = Reach(i, x, y) / (i == TB_MENU ? 1.0f : IsFace(i) ? 1.9f : 1.3f);
+			const float distance = Reach(i, x, y) / (i == TB_MENU ? 1.0f : IsFace(i) ? 1.9f : IsRound(i) ? 1.6f : 1.3f);
 			if (distance < bestDistance) {
 				best = i;
 				bestDistance = distance;
@@ -1583,7 +1686,7 @@ private:
 					return -1;
 				}
 				const int now = Buttons().shape[selected_];
-				return now != SHAPE_ORIGINAL ? now : IsFace(selected_) ? (int)SHAPE_ROUND : (int)SHAPE_PILL;
+				return now != SHAPE_ORIGINAL ? now : IsRound(selected_) ? (int)SHAPE_ROUND : (int)SHAPE_PILL;
 			};
 			shapes->Add(new ShapeChoice(shape, chosen, new LinearLayoutParams(1.0f)))->OnClick.Add([this, shape](EventParams &) {
 				if (selected_ >= 0 && Shaped(selected_)) {
@@ -1669,6 +1772,9 @@ private:
 			case TB_L2: buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_L2); break;
 			case TB_R1: buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_R); break;
 			case TB_R2: buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_R2); break;
+			case TB_NA: buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_B); break;
+			case TB_NB: buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_Y); break;
+			case TB_Z: buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_L2); break;
 			case TB_SELECT: buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_SELECT); break;
 			case TB_START: buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_START); break;
 			case TB_DPAD:
@@ -1686,9 +1792,11 @@ private:
 			case TB_Y: {
 				// Entre dos botones se pulsan los dos.
 				static const int ids[] = { RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_B, RETRO_DEVICE_ID_JOYPAD_Y };
+				static const int c[] = { C_UP, C_RIGHT, C_DOWN, C_LEFT };
+				const bool isC = settings_.system->faces == Faces::C;
 				for (int i = TB_X; i <= TB_Y; i++) {
 					if (Has(i) && (i == finger.button || Reach(i, finger.x, finger.y) < 1.5f)) {
-						buttons |= Bit(ids[i - TB_X]);
+						buttons |= Bit((isC ? c : ids)[i - TB_X]);
 					}
 				}
 				break;
@@ -1711,11 +1819,23 @@ private:
 			if (sticks[0][1] < -0.5f) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_UP);
 			if (sticks[0][1] > 0.5f) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_DOWN);
 		}
+		if (settings_.system->faces == Faces::C) {
+			// Con mando, los C van en la palanca derecha, y también en los dos botones que sobran.
+			const uint32_t r2 = Bit(RETRO_DEVICE_ID_JOYPAD_R2), a = Bit(RETRO_DEVICE_ID_JOYPAD_A), x = Bit(RETRO_DEVICE_ID_JOYPAD_X);
+			if (buttons & r2) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_R);
+			if (buttons & a) buttons |= Bit(C_DOWN);
+			if (buttons & x) buttons |= Bit(C_LEFT);
+			buttons &= ~(r2 | a | x);
+			if (buttons & Bit(C_UP)) sticks[1][1] = -1.0f;
+			if (buttons & Bit(C_DOWN)) sticks[1][1] = 1.0f;
+			if (buttons & Bit(C_LEFT)) sticks[1][0] = -1.0f;
+			if (buttons & Bit(C_RIGHT)) sticks[1][0] = 1.0f;
+		}
 		if (menu_) {
 			buttons = 0;
 		}
 		shown_ = buttons;
-		core_.buttons = buttons;
+		core_.buttons = buttons & 0xFFFF;
 		core_.pointer = menu_ ? 0 : pointer;
 		for (int i = 0; i < 2; i++) {
 			for (int j = 0; j < 2; j++) {
@@ -1805,6 +1925,7 @@ private:
 		struct Label { int button; int id; const char *text; const char *image; };
 		static const Label labels[] = {
 			{ TB_L1, RETRO_DEVICE_ID_JOYPAD_L, "L1" }, { TB_L2, RETRO_DEVICE_ID_JOYPAD_L2, "L2" }, { TB_R1, RETRO_DEVICE_ID_JOYPAD_R, "R1" }, { TB_R2, RETRO_DEVICE_ID_JOYPAD_R2, "R2" },
+			{ TB_NA, RETRO_DEVICE_ID_JOYPAD_B, "A" }, { TB_NB, RETRO_DEVICE_ID_JOYPAD_Y, "B" }, { TB_Z, RETRO_DEVICE_ID_JOYPAD_L2, "Z" },
 			{ TB_SELECT, RETRO_DEVICE_ID_JOYPAD_SELECT, "SELECT" }, { TB_START, RETRO_DEVICE_ID_JOYPAD_START, "START" },
 			{ TB_X, RETRO_DEVICE_ID_JOYPAD_X, "X", "I_TRIANGLE" }, { TB_A, RETRO_DEVICE_ID_JOYPAD_A, "A", "I_CIRCLE" }, { TB_B, RETRO_DEVICE_ID_JOYPAD_B, "B", "I_CROSS" }, { TB_Y, RETRO_DEVICE_ID_JOYPAD_Y, "Y", "I_SQUARE" },
 		};
@@ -1843,15 +1964,20 @@ private:
 			DrawArt(dc, ART_RING, false, stick, color);
 			DrawArt(dc, ART_ROUND, x != 0.0f || y != 0.0f, Bounds::FromCenterWH(stick.centerX() + x * stick.w * 0.3f, stick.centerY() + y * stick.h * 0.3f, stick.w * 0.56f, stick.w * 0.56f), color);
 		}
-		const bool symbols = settings_.system->faces == Faces::SHAPES;
+		const bool isC = settings_.system->faces == Faces::C, symbols = settings_.system->faces == Faces::SHAPES || isC;
+		const auto lit = [&](const Label &label) { return on(isC && IsFace(label.button) ? C_UP + label.button - TB_X : label.id); };
 		for (const Label &label : labels) {
 			if (!Has(label.button)) {
 				continue;
 			}
 			const Bounds b = BoundsOf(label.button);
 			const int shape = Buttons().shape[label.button];
-			DrawArt(dc, shape != SHAPE_ORIGINAL ? shape : IsFace(label.button) ? (int)ART_ROUND : (int)ART_PILL, on(label.id), b, color);
-			if (label.image && symbols) {
+			DrawArt(dc, shape != SHAPE_ORIGINAL ? shape : IsRound(label.button) ? (int)ART_ROUND : (int)ART_PILL, lit(label), b, color);
+			if (label.image && isC) {
+				// Las cuatro flechas amarillas del mando.
+				const float turn[] = { 1.5f, 0.0f, 0.5f, 1.0f };
+				Picture(dc, "I_ARROW", b.centerX(), b.centerY(), std::sqrt(b.w * b.h) * 0.34f, lit(label) ? colorAlpha(0x202020, 1.0f) : colorAlpha(0x3CD2FF, std::min(1.0f, opacity * 1.25f)), (turn[label.button - TB_X] + 1.0f) * 3.14159265f);
+			} else if (label.image && symbols) {
 				const float side = std::sqrt(b.w * b.h);
 				Picture(dc, label.image, b.centerX(), b.centerY() - (label.button == TB_X ? side * 0.04f : 0.0f), side * 0.46f, on(label.id) ? colorAlpha(0x202020, 1.0f) : bright);
 			}
@@ -1864,7 +1990,7 @@ private:
 			const Bounds b = BoundsOf(label.button);
 			// Solo la PlayStation tiene dos a cada lado.
 			const std::string text = Has(TB_L2) || strlen(label.text) > 2 ? label.text : std::string(label.text, 1);
-			dc.DrawTextRectSqueeze(IsFace(label.button) ? dc.GetTheme().uiFont : dc.GetTheme().uiFontSmall, text, b.Expand(-b.w * 0.08f, 0.0f), on(label.id) ? colorAlpha(0x202020, 1.0f) : bright, ALIGN_CENTER);
+			dc.DrawTextRectSqueeze(IsRound(label.button) ? dc.GetTheme().uiFont : dc.GetTheme().uiFontSmall, text, b.Expand(-b.w * 0.08f, 0.0f), on(label.id) ? colorAlpha(0x202020, 1.0f) : bright, ALIGN_CENTER);
 		}
 		dc.Flush();
 	}
@@ -1902,6 +2028,13 @@ private:
 	uint32_t shown_ = 0;
 	float shownSticks_[2][2]{};
 };
+
+void CoreSleep(bool asleep) {
+	g_asleep = asleep;
+	for (int i = 0; asleep && g_busy && i < 100; i++) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+}
 
 Screen *CreateCoreScreen(const CoreSettings &settings) {
 	return new CoreScreen(settings);

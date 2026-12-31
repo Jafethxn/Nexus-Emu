@@ -68,7 +68,7 @@ void Boot(const std::string &gameId, const std::string &profile, int point = 0);
 std::string ImportMod(const Path &file, const std::string &gameId);
 bool DeleteMod(const std::string &gameId, const std::string &name);
 
-// El juego de ahora se puede poner en vertical. El menú, la PSP y la Vita van siempre en horizontal.
+// El juego de ahora se puede poner en vertical. El menú y la PSP van siempre en horizontal.
 bool PortraitAllowed();
 void SetPortraitAllowed(bool allowed);
 
