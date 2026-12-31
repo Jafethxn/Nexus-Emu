@@ -547,7 +547,8 @@ static void FindGames(const Path &dir, int depth, std::vector<File::FileInfo> *o
 	}
 	for (const auto &file : files) {
 		if (file.isDirectory) {
-			if (File::Exists(file.fullName / "EBOOT.PBP")) {
+			// Con PSP_GAME es un disco de PSP desmontado, como vienen muchos juegos con mods.
+			if (File::Exists(file.fullName / "EBOOT.PBP") || File::Exists(file.fullName / "PSP_GAME" / "PARAM.SFO")) {
 				out->push_back(file);
 			} else if (depth > 0) {
 				FindGames(file.fullName, depth - 1, out);
@@ -959,6 +960,96 @@ static int ExtractCartridges(const Path &archive, bool sevenZip) {
 	return failed ? -1 : count;
 }
 
+// Copia un archivo de dentro de un comprimido, a trozos: los de estos juegos son demasiado grandes para la memoria.
+static bool ExtractOne(VFSBackend *reader, const std::string &inside, const Path &to) {
+	VFSFileReference *reference = reader->GetFile(inside);
+	if (!reference) {
+		return false;
+	}
+	size_t size = 0, copied = 0;
+	VFSOpenFile *open = reader->OpenFileForRead(reference, &size);
+	FILE *out = open ? File::OpenCFile(to, "wb") : nullptr;
+	bool ok = out != nullptr;
+	std::vector<uint8_t> buffer(256 * 1024);
+	while (ok && copied < size) {
+		const size_t got = reader->Read(open, buffer.data(), std::min(buffer.size(), size - copied));
+		ok = got > 0 && got <= buffer.size() && fwrite(buffer.data(), 1, got, out) == got;
+		copied += got;
+	}
+	if (out) {
+		ok = fclose(out) == 0 && ok;
+	}
+	if (open) {
+		reader->CloseFile(open);
+	}
+	reader->ReleaseFile(reference);
+	return ok;
+}
+
+static bool ExtractFolder(VFSBackend *reader, const std::string &dir, const Path &to, int depth = 0) {
+	std::vector<File::FileInfo> files;
+	if (depth > 12 || !reader->GetFileListing(dir, &files, nullptr) || !File::CreateFullPath(to)) {
+		return false;
+	}
+	for (const auto &one : files) {
+		if (one.name.empty() || HasParentDirComponent(one.name) || one.name.find('/') != std::string::npos || startsWith(one.name, "._")) {
+			continue;
+		}
+		const std::string inside = dir.empty() ? one.name : dir + "/" + one.name;
+		if (!(one.isDirectory ? ExtractFolder(reader, inside, to / one.name, depth + 1) : ExtractOne(reader, inside, to / one.name))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Un disco de PSP desmontado, con su carpeta PSP_GAME. 1 si lo ha sacado, 0 si no hay ninguno y -1 si falló.
+static int ExtractDisc(const Path &archive, bool sevenZip) {
+	std::unique_ptr<VFSBackend> reader;
+	if (sevenZip) {
+		reader.reset(SevenZipFileReader::Create(archive, ""));
+	} else {
+		reader.reset(ZipFileReader::Create(archive, ""));
+	}
+	if (!reader) {
+		return 0;
+	}
+	std::string root;
+	std::function<bool(const std::string &, int)> look = [&](const std::string &dir, int depth) {
+		std::vector<File::FileInfo> files;
+		if (!reader->GetFileListing(dir, &files, nullptr)) {
+			return false;
+		}
+		for (const auto &one : files) {
+			if (one.isDirectory && one.name == "PSP_GAME") {
+				root = dir;
+				return true;
+			}
+		}
+		return std::any_of(files.begin(), files.end(), [&](const File::FileInfo &one) {
+			return one.isDirectory && depth < 4 && one.name != "__MACOSX" && look(dir.empty() ? one.name : dir + "/" + one.name, depth + 1);
+		});
+	};
+	if (!look("", 0)) {
+		return 0;
+	}
+	Path dest = GamesDir() / archive.WithReplacedExtension("").GetFilename();
+	for (int i = 2; File::Exists(dest); i++) {
+		dest = GamesDir() / (archive.WithReplacedExtension("").GetFilename() + " (" + std::to_string(i) + ")");
+	}
+	// Solo el disco. Lo que venga al lado son instrucciones y cosas así.
+	bool ok = ExtractFolder(reader.get(), root.empty() ? "PSP_GAME" : root + "/PSP_GAME", dest / "PSP_GAME");
+	const std::string umd = root.empty() ? "UMD_DATA.BIN" : root + "/UMD_DATA.BIN";
+	if (ok && reader->Exists(umd)) {
+		ok = ExtractOne(reader.get(), umd, dest / "UMD_DATA.BIN");
+	}
+	if (!ok || !File::Exists(dest / "PSP_GAME" / "PARAM.SFO")) {
+		File::DeleteDirRecursively(dest);
+		return -1;
+	}
+	return 1;
+}
+
 std::string ImportFile(const Path &file) {
 	const std::string extension = file.GetFileExtension();
 	const std::string name = file.GetFilename();
@@ -982,7 +1073,10 @@ std::string ImportFile(const Path &file) {
 	}
 	if (archive) {
 		// PPSSPP no conoce los cartuchos, así que esos se sacan aquí.
-		const int found = ExtractCartridges(file, extension == ".7z");
+		int found = ExtractCartridges(file, extension == ".7z");
+		if (!found) {
+			found = ExtractDisc(file, extension == ".7z");
+		}
 		if (found) {
 			File::Delete(file, true);
 			return found > 0 ? "" : "No se pudo sacar el juego de " + name + ". Mira si te queda espacio.";
@@ -1028,10 +1122,75 @@ std::string ImportFile(const Path &file) {
 		File::Delete(dest, true);  // El comprimido ya no hace falta, y los .7z no se borran solos.
 		if (!error.empty()) {
 			ERROR_LOG(Log::System, "Nexus: %s: %s", name.c_str(), error.c_str());
-			return "No se pudo sacar el juego de " + name + ". Descomprímelo en Archivos y añade lo que hay dentro.";
+			return "No se encuentra ningún juego dentro de " + name + ", o no queda espacio.";
 		}
 	}
 	return "";
+}
+
+// Los datos guardados que traen algunos mods de PSP (plantillas, ajustes): cada carpeta con su PARAM.SFO. Van al
+// perfil elegido, y lo que hubiera con el mismo nombre se aparta en Copias. Cuántos ha puesto, o -1 si alguno falló.
+static int ImportSaves(VFSBackend *reader) {
+	std::string profile;
+	{
+		const std::string state = GetState();
+		json::JsonReader json(state.data(), state.size());
+		if (json.ok()) {
+			json.root().getString("cur", &profile);
+		}
+	}
+	if (!ValidProfile(profile)) {
+		profile = "p1";
+	}
+	const Path saves = GetPSPFolderOf(ProfileDir(profile)) / "SAVEDATA";
+	int count = 0;
+	bool failed = false;
+	std::function<void(const std::string &, int)> look = [&](const std::string &dir, int depth) {
+		std::vector<File::FileInfo> files;
+		if (!reader->GetFileListing(dir, &files, nullptr)) {
+			return;
+		}
+		for (const auto &one : files) {
+			if (!one.isDirectory || one.name.empty() || HasParentDirComponent(one.name) || one.name == "PSP_GAME" || one.name == "__MACOSX") {
+				continue;
+			}
+			const std::string inside = dir.empty() ? one.name : dir + "/" + one.name;
+			if (!reader->Exists(inside + "/PARAM.SFO")) {
+				if (depth < 4) {
+					look(inside, depth + 1);
+				}
+				continue;
+			}
+			// Primero aparte: si se corta a medias, lo que ya había sigue en su sitio.
+			const Path temp = saves / (one.name + ".nuevo"), dest = saves / one.name;
+			File::DeleteDirRecursively(temp);
+			if (!ExtractFolder(reader, inside, temp)) {
+				File::DeleteDirRecursively(temp);
+				failed = true;
+				continue;
+			}
+			if (File::Exists(dest)) {
+				const Path copies = g_base / "Copias" / profile;
+				File::CreateFullPath(copies);
+				Path old = copies / one.name;
+				for (int i = 2; File::Exists(old); i++) {
+					old = copies / (one.name + " (" + std::to_string(i) + ")");
+				}
+				if (!File::Rename(dest, old)) {
+					File::DeleteDirRecursively(temp);
+					failed = true;
+					continue;
+				}
+			}
+			if (File::Rename(temp, dest)) {
+				count++;
+			} else {
+				failed = true;
+			}
+		}
+	};
+	look("", 0);
+	return failed ? -1 : count;
 }
 
 std::string ImportMod(const Path &file, const std::string &gameId) {
@@ -1094,7 +1253,33 @@ std::string ImportMod(const Path &file, const std::string &gameId) {
 	};
 	look("", 0);
 	if (!found) {
-		return "Ese .zip no es un paquete de texturas de PPSSPP: le falta textures.ini.";
+		// Sin él también valen, si la carpeta se llama como el código de un juego.
+		static const std::regex id("[A-Z]{4}[0-9]{5}");
+		std::function<void(const std::string &, int)> named = [&](const std::string &dir, int depth) {
+			std::vector<File::FileInfo> files;
+			if (found || !reader->GetFileListing(dir, &files, nullptr)) {
+				return;
+			}
+			for (const auto &one : files) {
+				if (one.isDirectory && !found && depth < 4) {
+					root = dir.empty() ? one.name : dir + "/" + one.name;
+					found = std::regex_match(one.name, id);
+					named(std::string(root), depth + 1);
+				}
+			}
+		};
+		named("", 0);
+	}
+	const int saves = ImportSaves(reader.get());
+	if (saves < 0) {
+		return "No se pudieron poner los datos guardados del mod. Mira si te queda espacio.";
+	}
+	if (!found) {
+		if (saves > 0) {
+			File::Delete(file, true);
+			return "";
+		}
+		return "Dentro de " + name + " no hay texturas ni datos guardados de PSP.";
 	}
 	const Path temp = g_base / "Texturas" / (code + ".nuevo"), dest = g_base / "Texturas" / code;
 	File::DeleteDirRecursively(temp);
@@ -1116,9 +1301,7 @@ std::string ImportMod(const Path &file, const std::string &gameId) {
 				}
 				continue;
 			}
-			size_t size = 0;
-			std::unique_ptr<uint8_t[]> data(reader->ReadFile(inside, &size));
-			ok = ok && data && File::WriteDataToFile(false, data.get(), size, to / one.name);
+			ok = ok && ExtractOne(reader.get(), inside, to / one.name);
 		}
 	};
 	extract(root, temp, 0);
