@@ -216,9 +216,8 @@ void RunOnUI(std::function<void()> func) {
 	g_queue.push_back(std::move(func));
 }
 
-#if !PPSSPP_PLATFORM(IOS)
 // Cada perfil entra con su cuenta de RetroAchievements.
-void Nexus::LogrosProfile(const std::string &profile) {
+void LogrosProfile(const std::string &profile) {
 	if (ValidProfile(profile)) {
 #if !PPSSPP_PLATFORM(IOS)
 		if (getenv("NEXUS_RA")) {
@@ -229,6 +228,7 @@ void Nexus::LogrosProfile(const std::string &profile) {
 	}
 }
 
+#if !PPSSPP_PLATFORM(IOS)
 // Para probar sin iPhone: NEXUS_TEST="espera:orden:juego:perfil;..." con la espera en fotogramas.
 }
 void NativeMix(int16_t *outStereo, int numFrames, int sampleRateHz, void *userdata);

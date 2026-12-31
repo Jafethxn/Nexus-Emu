@@ -22,7 +22,7 @@ git init -q ppsspp
   cmake -DCMAKE_TOOLCHAIN_FILE=../cmake/Toolchains/ios.cmake -GXcode ..
   xcodebuild -project PPSSPP.xcodeproj -scheme PPSSPP -sdk iphoneos -configuration Release build \
     CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO > ../../compilacion.log 2>&1 || {
-      grep -nE "error:|BUILD FAILED" -A4 ../../compilacion.log | head -80; exit 1; }
+      grep -nE "error:|Undefined symbols|duplicate symbol|^ld: |BUILD FAILED" -A6 ../../compilacion.log | head -80; exit 1; }
 )
 app=$(find ppsspp/build-ios -type d -name PPSSPP.app -path '*iphoneos*' | head -1)
 [ -n "$app" ] || app=$(find ppsspp/build-ios -type d -name PPSSPP.app | head -1)
