@@ -1,0 +1,31 @@
+diff --git a/src/NDS.cpp b/src/NDS.cpp
+index 90b53b9..727984d 100644
+--- a/src/NDS.cpp
++++ b/src/NDS.cpp
+@@ -236,6 +236,14 @@ void DeInit()
+     DSi::DeInit();
+ 
+     AREngine::DeInit();
++
++    // Nexus Emu: Init los vuelve a reservar cada vez que se abre un juego.
++#ifndef JIT_ENABLED
++    delete[] MainRAM;
++    delete[] ARM7WRAM;
++    delete[] SharedWRAM;
++    MainRAM = ARM7WRAM = SharedWRAM = nullptr;
++#endif
+ }
+ 
+ 
+diff --git a/src/libretro/screenlayout.cpp b/src/libretro/screenlayout.cpp
+index faf9d1f..0b249be 100644
+--- a/src/libretro/screenlayout.cpp
++++ b/src/libretro/screenlayout.cpp
+@@ -8,6 +8,7 @@ ScreenLayoutData screen_layout_data;
+ 
+ void initialize_screnlayout_data(ScreenLayoutData *data)
+ {
++    free(data->buffer_ptr);  // Queda el del juego anterior.
+     data->buffer_ptr = nullptr;
+     data->hybrid_ratio = 2;
+ }

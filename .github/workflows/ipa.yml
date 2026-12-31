@@ -1,0 +1,95 @@
+name: Crear IPA
+# Solo cuando se pide: con el botón, o al subir algo a la rama "compilar". Subir a main no compila nada.
+on:
+  workflow_dispatch:
+  push:
+    branches: [compilar]
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: ipa
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    # A veces no hay Mac libres: se piden varios, y compila el primero que llegue.
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [xcode-27, macos-26, macos-15, macos-26-intel]
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 345
+    env:
+      MOTOR_WII: ${{ github.workspace }}/motor-wii-guardado
+      MINUTOS_WII: 270
+    steps:
+      - name: ¿Ya lo está haciendo otro Mac?
+        id: turno
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep $((RANDOM % 12))
+          primero=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
+            --jq '[.jobs[] | select((.steps | length) > 0)] | sort_by(.started_at, .id) | .[0].name')
+          echo "Compila: $primero"
+          [ "$primero" = "ipa (${{ matrix.mac }})" ] && echo "mio=si" >> "$GITHUB_OUTPUT" || true
+
+      - uses: actions/checkout@v4
+        if: steps.turno.outputs.mio == 'si'
+
+      - name: El Xcode más nuevo
+        if: steps.turno.outputs.mio == 'si'
+        run: |
+          xcode=$(ls -d /Applications/Xcode_*.app | grep -viE 'beta|_rc' | sort -V | tail -1)
+          sudo xcode-select -s "$xcode/Contents/Developer" && xcodebuild -version
+
+      - name: El motor de Wii, si ya estaba compilado
+        id: wii
+        if: steps.turno.outputs.mio == 'si'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ github.workspace }}/motor-wii-guardado
+          key: motor-wii-${{ hashFiles('motores/iridia.patch', 'motor-wii.sh') }}
+
+      - name: Compilar
+        if: steps.turno.outputs.mio == 'si'
+        run: ./compilar.sh
+
+      - name: Guardar el motor de Wii
+        if: always() && steps.turno.outputs.mio == 'si' && steps.wii.outputs.cache-hit != 'true' && hashFiles('Frameworks/dolphin_libretro.dylib') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ github.workspace }}/motor-wii-guardado
+          key: motor-wii-${{ hashFiles('motores/iridia.patch', 'motor-wii.sh') }}
+
+      - name: Poner la IPA en Releases
+        if: steps.turno.outputs.mio == 'si'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^VERSION=//p' compilar.sh)
+          nota="IPA sin firmar, para firmarla con ESign o KSign."
+          [ -f Frameworks/dolphin_libretro.dylib ] || { nota="$nota Esta ha salido sin la Wii."; echo "::warning::Ha salido sin la Wii"; }
+          gh release create "$version-${{ github.run_number }}" Nexus-Emu-para-firmar.zip Nexus-Emu.ipa --prerelease --target "$GITHUB_SHA" \
+            --title "Nexus Emu $version" --notes "$nota"
+
+      - name: Qué ha pasado
+        if: always() && steps.turno.outputs.mio == 'si'
+        run: |
+          grep -E '^(==|AVISO)|error:|dylib$' motores.log 2>/dev/null | tail -30 || true
+          resumen() { grep -nE 'error:|Undefined symbols|duplicate symbol|^ld: |FAILED|fatal' -A4 "$1" 2>/dev/null | cut -c1-300 | tail -45 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'; }
+          [ -f Nexus-Emu.ipa ] || echo "::error title=app::$(resumen compilacion.log)"
+          [ -f Frameworks/dolphin_libretro.dylib ] || echo "::warning title=wii::$(resumen motor-wii.log)$(tail -8 motor-wii.log 2>/dev/null | cut -c1-300 | awk '{printf "%s%%0A", $0}')"
+
+      - name: Guardar los registros
+        if: always() && steps.turno.outputs.mio == 'si'
+        uses: actions/upload-artifact@v4
+        with:
+          name: registros
+          path: |
+            compilacion.log
+            motores.log
+            motor-wii.log
