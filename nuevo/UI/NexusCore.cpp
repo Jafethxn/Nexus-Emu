@@ -203,6 +203,8 @@ struct Api {
 	void (*nexus_wii_mode)(int);
 	void (*nexus_wii_scale)(int);
 	void (*nexus_wii_input)(uint32_t, const float *);
+	void (*nexus_wii_player)(int, uint32_t, const float *);
+	void (*nexus_wii_players)(int);
 	uint32_t (*nexus_memory)(uint32_t, uint8_t *, uint32_t);
 	uint64_t (*nexus_frames)();
 	void *(*nexus_disc_open)(const char *);
@@ -251,6 +253,8 @@ static std::string LoadLibrary(const char *library, const Api **out) {
 		api.nexus_wii_mode = (decltype(api.nexus_wii_mode))dlsym(handle, "nexus_wii_mode");
 		api.nexus_wii_scale = (decltype(api.nexus_wii_scale))dlsym(handle, "nexus_wii_scale");
 		api.nexus_wii_input = (decltype(api.nexus_wii_input))dlsym(handle, "nexus_wii_input");
+		api.nexus_wii_player = (decltype(api.nexus_wii_player))dlsym(handle, "nexus_wii_player");
+		api.nexus_wii_players = (decltype(api.nexus_wii_players))dlsym(handle, "nexus_wii_players");
 		api.nexus_memory = (decltype(api.nexus_memory))dlsym(handle, "nexus_memory");
 		api.nexus_frames = (decltype(api.nexus_frames))dlsym(handle, "nexus_frames");
 		api.nexus_disc_open = (decltype(api.nexus_disc_open))dlsym(handle, "nexus_disc_open");
@@ -341,6 +345,15 @@ public:
 	std::atomic<uint32_t> pointer{};       // La pantalla táctil de DS: y, x. 0 si no se toca.
 	std::atomic<bool> paused{};
 	std::atomic<float> aspect{};           // Si el juego lo dice. 0: el de la consola.
+	// Los demás jugadores, del 1 al 3.
+	std::atomic<uint32_t> moreButtons[EXTRA_PADS]{};
+	std::atomic<int16_t> moreSticks[EXTRA_PADS][2][2]{};
+	std::atomic<int> players{ 1 };
+	void WiiPlayer(int player, uint32_t pressed, const float *axes) {
+		if (const auto input = wiiPlayer_.load()) {
+			input(player, pressed, axes);
+		}
+	}
 	void WiiInput(uint32_t pressed, const float *axes) {
 		if (const auto input = wiiInput_.load()) {
 			input(pressed, axes);
@@ -385,7 +398,7 @@ private:
 		variable->value = nullptr;
 		if (startsWith(variable->key, "nexus_wii_")) {
 			const std::string key = variable->key + strlen("nexus_wii_");
-			option_ = key == "mode" ? std::to_string(settings_.system->wii) : key == "scale" ? std::to_string(settings_.scale) : key == "sys" ? WiiData() : key == "language" ? std::to_string(WiiLanguage(settings_.language)) : "";
+			option_ = key == "mode" ? std::to_string(settings_.system->wii) : key == "scale" ? std::to_string(settings_.scale) : key == "players" ? std::to_string(players.load()) : key == "sys" ? WiiData() : key == "language" ? std::to_string(WiiLanguage(settings_.language)) : "";
 #if !PPSSPP_PLATFORM(IOS)
 			if (key == "video") {
 				option_ = "Vulkan";
@@ -454,7 +467,7 @@ private:
 	}
 
 	static bool OnRumble(unsigned port, enum retro_rumble_effect effect, uint16_t strength) {
-		if (port == 0) {
+		if (port == (PadShared() ? 1u : 0u)) {  // El primer mando puede ser del jugador 2.
 			self_->motors_[effect == RETRO_RUMBLE_STRONG ? 0 : 1] = strength / 65535.0f;
 			Rumble(std::max(self_->motors_[0], self_->motors_[1] * 0.6f));
 		}
@@ -621,7 +634,14 @@ private:
 
 	static int16_t Input(unsigned port, unsigned device, unsigned index, unsigned id) {
 		if (port != 0) {
-			return 0;
+			if ((int)port >= self_->players || port > EXTRA_PADS) {
+				return 0;
+			}
+			if ((device & RETRO_DEVICE_MASK) == RETRO_DEVICE_JOYPAD) {
+				const uint32_t buttons = self_->moreButtons[port - 1];
+				return id == RETRO_DEVICE_ID_JOYPAD_MASK ? (int16_t)buttons : (int16_t)((buttons >> id) & 1);
+			}
+			return (device & RETRO_DEVICE_MASK) == RETRO_DEVICE_ANALOG && index < 2 && id < 2 ? self_->moreSticks[port - 1][index][id].load() : (int16_t)0;
 		}
 		if ((device & RETRO_DEVICE_MASK) == RETRO_DEVICE_JOYPAD) {
 			const uint32_t buttons = self_->buttons;
@@ -769,6 +789,9 @@ private:
 				api_->nexus_wii_mode(orderNumber_ & 15);
 				api_->nexus_wii_scale(orderNumber_ >> 4);
 			}
+			if (api_->nexus_wii_players) {
+				api_->nexus_wii_players(players);
+			}
 			break;
 		case Order::RESET:
 			api_->retro_reset();
@@ -791,6 +814,19 @@ private:
 		default:
 			break;
 		}
+	}
+
+	// Hay motores en los que los demás mandos no están enchufados hasta que se piden.
+	void ConnectPlayers() {
+		const bool ps1 = !strcmp(settings_.system->name, "ps1");
+		for (int port = connected_; port < players; port++) {
+			if (ps1) {
+				api_->retro_set_controller_port_device(port, RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1));
+			} else if (!strcmp(settings_.system->name, "n64") || !strcmp(settings_.system->name, "snes")) {
+				api_->retro_set_controller_port_device(port, RETRO_DEVICE_JOYPAD);
+			}
+		}
+		connected_ = std::max(connected_, players.load());
 	}
 
 	void Run() {
@@ -838,7 +874,9 @@ private:
 		if (ps1) {
 			api_->retro_set_controller_port_device(0, RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1));  // DualShock
 		}
+		ConnectPlayers();
 		wiiInput_ = api_->nexus_wii_input;
+		wiiPlayer_ = api_->nexus_wii_player;
 		LogrosStart(settings_.system->name, settings_.game, info.data, info.size, { api_->retro_get_memory_data, api_->retro_get_memory_size, api_->nexus_memory, api_->nexus_frames, api_->nexus_disc_open, api_->nexus_disc_read, api_->nexus_disc_size, api_->nexus_disc_close });
 		std::string saved;
 		void *card = api_->retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
@@ -909,6 +947,9 @@ private:
 				}
 			}
 			waiting = false;
+			if (connected_ < players) {
+				ConnectPlayers();
+			}
 			api_->retro_run();
 			PushSound();
 			LogrosFrame();
@@ -950,6 +991,7 @@ private:
 		SaveCard();
 		LogLine(RETRO_LOG_INFO, "fin, %d fotogramas, sonido hasta %d\n", total, peak_);
 		wiiInput_ = nullptr;
+		wiiPlayer_ = nullptr;
 		Rumble(0.0f);
 		if (hw_.context_destroy) {
 			hw_.context_destroy();
@@ -974,6 +1016,8 @@ private:
 	OffscreenGL gl_;
 	std::atomic<int> drawn_{};
 	std::atomic<void (*)(uint32_t, const float *)> wiiInput_{};
+	std::atomic<void (*)(int, uint32_t, const float *)> wiiPlayer_{};
+	int connected_ = 1;
 	std::string option_;
 	retro_hw_render_callback hw_{};
 	bool soft_ = false;
@@ -1040,6 +1084,7 @@ public:
 		SetPortraitAllowed(settings.rotate);
 		ReportPlaying(std::string(settings.system->name) + ": " + settings.game.GetFilename());
 		core_.lastSeen = time_now_d();
+		core_.players = settings.players;
 		core_.Start();
 	}
 	~CoreScreen() override {
@@ -1047,6 +1092,7 @@ public:
 		ClosePause();
 		SetCorePlaying(false);
 		PadWiiGame(false);
+		PadShare(false);
 		SetPortraitAllowed(false);
 		ReportPlaying("");
 		if (texture_) {
@@ -1103,6 +1149,7 @@ public:
 			failed_ = true;
 			SetMenu(true);
 		}
+		UpdateOthers();
 		const std::string notice = core_.TakeNotice();
 		if (!notice.empty()) {
 			notice_ = notice;
@@ -1131,6 +1178,9 @@ public:
 		if (!bit) {
 			return false;
 		}
+		if (share_ && key.deviceId == DEVICE_ID_PAD_0) {
+			return true;  // Es de otro jugador: se lee en SendOthers.
+		}
 		if (down) {
 			pad_ |= bit;
 		} else if (up) {
@@ -1143,6 +1193,9 @@ public:
 	void axis(const AxisInput &axis) override {
 		if (menu_) {
 			UIScreen::axis(axis);
+		}
+		if (share_ && axis.deviceId == DEVICE_ID_PAD_0) {
+			return;
 		}
 		const float value = std::clamp(axis.value, -1.0f, 1.0f);
 		switch (axis.axisId) {
@@ -1522,8 +1575,11 @@ private:
 			settings_.system = now.system;
 			settings_.tilt = now.tilt;
 			settings_.tiltSpeed = now.tiltSpeed;
+			core_.players = now.players;
 			core_.Give(Order::WII, now.system->wii | now.scale << 4);
 		}
+		settings_.players = now.players;
+		core_.players = now.players;
 		settings_.smooth = now.smooth;
 		settings_.scanlines = now.scanlines;
 		settings_.aspect = now.aspect;
@@ -2004,7 +2060,6 @@ private:
 		}
 		uint32_t bits = WiiPad(pad);
 		float axes[WA_COUNT]{};
-		const bool classic = settings_.system->wii == WII_CLASSIC, nunchuk = settings_.system->wii == WII_NUNCHUK;
 		float sticks[2][2];
 		memcpy(sticks, padSticks_, sizeof(sticks));
 		for (const Finger &finger : fingers_) {
@@ -2048,19 +2103,6 @@ private:
 				break;
 			}
 		}
-		if (nunchuk || classic) {
-			axes[WA_LEFT_X] = sticks[0][0];
-			axes[WA_LEFT_Y] = sticks[0][1];
-		} else {
-			if (sticks[0][0] < -0.5f) bits |= Bit(W_LEFT);
-			if (sticks[0][0] > 0.5f) bits |= Bit(W_RIGHT);
-			if (sticks[0][1] < -0.5f) bits |= Bit(W_UP);
-			if (sticks[0][1] > 0.5f) bits |= Bit(W_DOWN);
-		}
-		if (classic) {
-			axes[WA_RIGHT_X] = sticks[1][0];
-			axes[WA_RIGHT_Y] = sticks[1][1];
-		}
 		axes[WA_POINT_X] = point_[0];
 		axes[WA_POINT_Y] = point_[1];
 		// Solo de lado se gira el mando entero, como un volante. Apuntando, girarlo torcía el puntero o lo sacaba de la pantalla.
@@ -2068,9 +2110,7 @@ private:
 		if (settings_.tilt && settings_.system->wii == WII_SIDEWAYS && !PadInUse()) {
 			ReadTilt(&axes[WA_ROLL], &axes[WA_PITCH]);
 		}
-		if (settings_.system->wii == WII_SIDEWAYS && std::fabs(sticks[1][0]) > 0.12f) {
-			axes[WA_ROLL] = sticks[1][0];  // La palanca derecha, como si se girara el mando.
-		}
+		WiiSticks(bits, axes, sticks);
 		if (menu_) {
 			bits = 0;
 			memset(axes, 0, sizeof(axes));
@@ -2093,6 +2133,121 @@ private:
 			{ TB_SELECT, W_MINUS, "-" }, { TB_START, W_PLUS, "+" }, { TB_HOME, W_HOME, "HOME" },
 		};
 		return settings_.system->wii == WII_CLASSIC ? classic : remote;
+	}
+
+	// Lo que es propio de cada consola, sea de la pantalla o de un mando.
+	void ForConsole(uint32_t &buttons, float (&sticks)[2][2]) const {
+		if (!Comes(TB_LEFT)) {
+			// En las consolas sin palanca, la del mando hace de cruceta.
+			if (sticks[0][0] < -0.5f) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_LEFT);
+			if (sticks[0][0] > 0.5f) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_RIGHT);
+			if (sticks[0][1] < -0.5f) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_UP);
+			if (sticks[0][1] > 0.5f) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_DOWN);
+		}
+		if (settings_.system->faces == Faces::C) {
+			// Con mando, los C van en la palanca derecha, y también en los dos botones que sobran.
+			const uint32_t r2 = Bit(RETRO_DEVICE_ID_JOYPAD_R2), a = Bit(RETRO_DEVICE_ID_JOYPAD_A), x = Bit(RETRO_DEVICE_ID_JOYPAD_X);
+			if (buttons & r2) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_R);
+			if (buttons & a) buttons |= Bit(C_DOWN);
+			if (buttons & x) buttons |= Bit(C_LEFT);
+			buttons &= ~(r2 | a | x);
+			if (buttons & Bit(C_UP)) sticks[1][1] = -1.0f;
+			if (buttons & Bit(C_DOWN)) sticks[1][1] = 1.0f;
+			if (buttons & Bit(C_LEFT)) sticks[1][0] = -1.0f;
+			if (buttons & Bit(C_RIGHT)) sticks[1][0] = 1.0f;
+		}
+	}
+
+	// Lo que pulsan los demás. Con un mando para cada uno, el segundo es del jugador 2. Si falta uno, el jugador 1 usa la
+	// pantalla y el primer mando es del 2.
+	void UpdateOthers() {
+		const int players = menu_ || editing_ ? 1 : settings_.players, pads = PadCount();
+		const bool share = settings_.players > 1 && pads > 0 && pads < settings_.players;
+		if (share != share_) {
+			share_ = share;
+			PadShare(share);
+			ReleaseAll();
+		}
+		const double now = time_now_d();
+		const float passed = std::min(0.1f, (float)(now - othersTime_));
+		othersTime_ = now;
+		for (int i = 0; i < EXTRA_PADS; i++) {
+			const PadState pad = i + 1 >= players ? PadState() : !share ? ExtraPad(i) : i == 0 ? PadNow() : ExtraPad(i - 1);
+			static const int ids[16] = {
+				RETRO_DEVICE_ID_JOYPAD_B, RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_Y, RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_R,
+				RETRO_DEVICE_ID_JOYPAD_L2, RETRO_DEVICE_ID_JOYPAD_R2, RETRO_DEVICE_ID_JOYPAD_SELECT, RETRO_DEVICE_ID_JOYPAD_START, RETRO_DEVICE_ID_JOYPAD_L3, RETRO_DEVICE_ID_JOYPAD_R3,
+				RETRO_DEVICE_ID_JOYPAD_UP, RETRO_DEVICE_ID_JOYPAD_DOWN, RETRO_DEVICE_ID_JOYPAD_LEFT, RETRO_DEVICE_ID_JOYPAD_RIGHT,
+			};
+			const uint32_t pressed = RemapPad(pad.buttons);
+			uint32_t buttons = 0;
+			for (int j = 0; j < 16; j++) {
+				if (pressed & (1u << j)) {
+					buttons |= Bit(ids[j]);
+				}
+			}
+			float sticks[2][2] = { { pad.axes[0], pad.axes[1] }, { pad.axes[2], pad.axes[3] } };
+			if (Wii()) {
+				SendWiiPlayer(i, buttons, sticks, passed);
+				continue;
+			}
+			ForConsole(buttons, sticks);
+			core_.moreButtons[i] = buttons & 0xFFFF;
+			for (int j = 0; j < 4; j++) {
+				core_.moreSticks[i][j / 2][j % 2] = (int16_t)(std::clamp(sticks[j / 2][j % 2], -1.0f, 1.0f) * 32767.0f);
+			}
+		}
+	}
+
+	void SendWiiPlayer(int i, uint32_t pad, const float (&sticks)[2][2], float passed) {
+		const int mode = settings_.system->wii;
+		Other &other = others_[i];
+		float axes[WA_COUNT]{};
+		if (Points()) {
+			if (pad & Bit(RETRO_DEVICE_ID_JOYPAD_R3)) {
+				const double now = time_now_d();
+				if (!other.home) {
+					other.home = now;
+					other.point[0] = other.point[1] = 0.0f;
+				}
+				if (now - other.home < 0.8) {
+					pad &= ~Bit(RETRO_DEVICE_ID_JOYPAD_R3);
+				}
+			} else {
+				other.home = 0.0;
+			}
+			const int stick = mode == WII_UPRIGHT && std::hypot(sticks[1][0], sticks[1][1]) < 0.15f ? 0 : 1;
+			for (int j = 0; j < 2; j++) {
+				const float push = sticks[stick][j];
+				if (std::fabs(push) > 0.12f) {
+					other.point[j] = std::clamp(other.point[j] + push * std::fabs(push) * passed * 2.2f, -1.0f, 1.0f);
+				}
+			}
+		}
+		uint32_t bits = WiiPad(pad);
+		WiiSticks(bits, axes, sticks);
+		axes[WA_POINT_X] = other.point[0];
+		axes[WA_POINT_Y] = other.point[1];
+		core_.WiiPlayer(i + 1, bits, axes);
+	}
+
+	void WiiSticks(uint32_t &bits, float *axes, const float (&sticks)[2][2]) const {
+		const int mode = settings_.system->wii;
+		if (mode == WII_NUNCHUK || mode == WII_CLASSIC) {
+			axes[WA_LEFT_X] = sticks[0][0];
+			axes[WA_LEFT_Y] = sticks[0][1];
+		} else {
+			if (sticks[0][0] < -0.5f) bits |= Bit(W_LEFT);
+			if (sticks[0][0] > 0.5f) bits |= Bit(W_RIGHT);
+			if (sticks[0][1] < -0.5f) bits |= Bit(W_UP);
+			if (sticks[0][1] > 0.5f) bits |= Bit(W_DOWN);
+		}
+		if (mode == WII_CLASSIC) {
+			axes[WA_RIGHT_X] = sticks[1][0];
+			axes[WA_RIGHT_Y] = sticks[1][1];
+		}
+		if (mode == WII_SIDEWAYS && std::fabs(sticks[1][0]) > 0.12f) {
+			axes[WA_ROLL] = sticks[1][0];  // La palanca derecha, como si se girara el mando.
+		}
 	}
 
 	// En cada fotograma: el puntero que se mueve con la palanca, y el giro del iPhone.
@@ -2188,25 +2343,7 @@ private:
 				break;
 			}
 		}
-		if (!Comes(TB_LEFT)) {
-			// En las consolas sin palanca, la del mando hace de cruceta.
-			if (sticks[0][0] < -0.5f) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_LEFT);
-			if (sticks[0][0] > 0.5f) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_RIGHT);
-			if (sticks[0][1] < -0.5f) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_UP);
-			if (sticks[0][1] > 0.5f) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_DOWN);
-		}
-		if (settings_.system->faces == Faces::C) {
-			// Con mando, los C van en la palanca derecha, y también en los dos botones que sobran.
-			const uint32_t r2 = Bit(RETRO_DEVICE_ID_JOYPAD_R2), a = Bit(RETRO_DEVICE_ID_JOYPAD_A), x = Bit(RETRO_DEVICE_ID_JOYPAD_X);
-			if (buttons & r2) buttons |= Bit(RETRO_DEVICE_ID_JOYPAD_R);
-			if (buttons & a) buttons |= Bit(C_DOWN);
-			if (buttons & x) buttons |= Bit(C_LEFT);
-			buttons &= ~(r2 | a | x);
-			if (buttons & Bit(C_UP)) sticks[1][1] = -1.0f;
-			if (buttons & Bit(C_DOWN)) sticks[1][1] = 1.0f;
-			if (buttons & Bit(C_LEFT)) sticks[1][0] = -1.0f;
-			if (buttons & Bit(C_RIGHT)) sticks[1][0] = 1.0f;
-		}
+		ForConsole(buttons, sticks);
 		if (menu_) {
 			buttons = 0;
 		}
@@ -2441,6 +2578,10 @@ private:
 	float levelTurn_ = 0.0f, levelLean_ = 0.0f, lastTurn_ = 0.0f;
 	bool level_ = false;
 	double homeSince_ = 0.0;
+	// Los demás jugadores.
+	struct Other { float point[2]{}; double home = 0.0; } others_[EXTRA_PADS];
+	bool share_ = false;
+	double othersTime_ = 0.0;
 	double wiiTime_ = 0.0;
 	float padSticks_[2][2]{};
 	uint32_t shown_ = 0;
@@ -2452,6 +2593,11 @@ void CoreSleep(bool asleep) {
 	for (int i = 0; asleep && g_busy && i < 100; i++) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(5));
 	}
+}
+
+int MaxPlayers(const System *system) {
+	const std::string_view name = system->name;
+	return system->wii >= 0 || name == "n64" ? 4 : name == "ps1" || name == "nes" || name == "snes" ? 2 : 1;
 }
 
 Screen *CreateCoreScreen(const CoreSettings &settings) {

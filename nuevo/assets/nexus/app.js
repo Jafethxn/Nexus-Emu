@@ -13,7 +13,7 @@ const demoCols=()=>{for(const p of S.pr)for(const k of['Para viajes','Con amigos
 // Antes los botones eran los mismos para todos los perfiles. Cada uno empieza con una copia de aquello.
 // Antes todos los juegos de Wii iban con Nunchuk: eso ya no cuenta como elegido, y ahora manda la lista de cada juego.
 let MIG=0;
-const norm=()=>{const c=o=>JSON.parse(JSON.stringify(o));for(const p of S.pr){p.touch??=c(S.touch||{});p.map??=S.map&&Object.keys(S.map).length?Object.fromEntries(['psp','ps1','nes','snes','gb','gba','nds'].map(k=>[k,c(S.map)])):{}}for(const p of S.pr){p.touchg??={};p.wii??={};p.wii.m??={};p.wii.t??={};if(!p.wii.v){p.wii.v=1;for(const k in p.wii.m)if(p.wii.m[k]===2)delete p.wii.m[k];delete p.wii.t.wii;delete p.wii.t.wiiv;MIG=1}}delete S.touch;delete S.map;S.mods??={};demoCols()};
+const norm=()=>{const c=o=>JSON.parse(JSON.stringify(o));for(const p of S.pr){p.touch??=c(S.touch||{});p.map??=S.map&&Object.keys(S.map).length?Object.fromEntries(['psp','ps1','nes','snes','gb','gba','nds'].map(k=>[k,c(S.map)])):{}}for(const p of S.pr){p.touchg??={};p.jug??={g:{}};p.wii??={};p.wii.m??={};p.wii.t??={};if(!p.wii.v){p.wii.v=1;for(const k in p.wii.m)if(p.wii.m[k]===2)delete p.wii.m[k];delete p.wii.t.wii;delete p.wii.t.wiiv;MIG=1}}delete S.touch;delete S.map;S.mods??={};demoCols()};
 try{const o=JSON.parse(localStorage.nexus1);if(o&&o.pr)S={...S,...o}}catch{}norm();if(MIG)setTimeout(()=>save(),1200);
 let saveT;const save=()=>{clearTimeout(saveT);saveT=setTimeout(()=>{const j=JSON.stringify(S);try{localStorage.nexus1=j}catch{}host({t:'state',data:j})},150)};
 const me=()=>S.pr.find(p=>p.id===S.cur)||S.pr[0];

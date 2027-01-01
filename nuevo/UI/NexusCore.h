@@ -50,6 +50,7 @@ struct CoreSettings {
 	int scale = 1;           // La resolución elegida, de 1 a 4. Por ahora solo la usa la Wii.
 	bool tilt = false;       // En Wii, el giroscopio: apunta, o gira el mando si se coge de lado.
 	float tiltSpeed = 1.0f;
+	int players = 1;         // Cuántos juegan en este iPhone.
 	std::string language = "en";  // El de los juegos, con dos letras.
 	bool hires = false;      // Doble resolución en los juegos 3D.
 	bool smooth = true;      // Suavizado al ampliar.
@@ -78,6 +79,10 @@ struct CoreSettings {
 Screen *CreateCoreScreen(const CoreSettings &settings);
 // Los ajustes de ahora para el juego que ya está abierto. En NexusBridge.cpp.
 CoreSettings RefreshCoreSettings(const CoreSettings &old);
+// Hasta cuántos pueden jugar a la vez en esta consola.
+int MaxPlayers(const System *system);
+// Los cambios de botones del perfil, para un mando entero. Un bit por botón, en el orden de PadState.
+uint32_t RemapPad(uint32_t buttons);
 // La app deja de estar delante: iOS la cierra si algún motor sigue dibujando. Espera a que pare.
 void CoreSleep(bool asleep);
 // La foto de un punto va a su lado.

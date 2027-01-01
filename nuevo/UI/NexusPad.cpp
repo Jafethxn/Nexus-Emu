@@ -116,6 +116,30 @@ void PadGravity(float out[3]) {
 	}
 }
 
+static PadState g_extra[EXTRA_PADS];
+static std::atomic<bool> g_share;
+
+void SetExtraPad(int index, const PadState &pad) {
+	std::lock_guard<std::mutex> guard(g_lock);
+	if (index >= 0 && index < EXTRA_PADS) {
+		g_extra[index] = pad;
+	}
+}
+PadState ExtraPad(int index) {
+	std::lock_guard<std::mutex> guard(g_lock);
+	return index >= 0 && index < EXTRA_PADS ? g_extra[index] : PadState();
+}
+int PadCount() {
+	std::lock_guard<std::mutex> guard(g_lock);
+	int count = g_pad.name.empty() ? 0 : 1;
+	for (const PadState &pad : g_extra) {
+		count += pad.name.empty() ? 0 : 1;
+	}
+	return count;
+}
+void PadShare(bool share) { g_share = share; }
+bool PadShared() { return g_share; }
+
 static std::mutex g_turnLock;
 static float g_turn[2][2];       // El iPhone y el mando.
 static double g_turnTime[2]{};
@@ -153,7 +177,7 @@ void AddPadTurn(float right, float up, double timestamp) { Turn(1, right, up, ti
 
 bool TakeTurn(float out[2]) {
 	std::lock_guard<std::mutex> guard(g_turnLock);
-	const int who = g_inUse ? 1 : 0;
+	const int who = PadInUse() ? 1 : 0;
 	memcpy(out, g_turn[who], sizeof(g_turn[who]));
 	memset(g_turn, 0, sizeof(g_turn));
 	return out[0] != 0.0f || out[1] != 0.0f;
@@ -162,7 +186,7 @@ bool TakeTurn(float out[2]) {
 void PadWiiGame(bool playing) { g_wiiGame = playing; }
 bool PadBlocked() { return g_wiiRemote && !g_wiiGame; }
 
-bool PadInUse() { return g_inUse; }
+bool PadInUse() { return g_inUse && !g_share; }
 void PadTouched() { g_inUse = false; }
 static std::atomic<bool> g_dpadStick{false};
 void SetDpadStick(bool stick) { g_dpadStick = stick; }
@@ -190,7 +214,7 @@ void Rumble(float strength) {
 
 // Una versión en pequeño del mando, arriba y en el centro. Lo pulsado se enciende.
 void DrawPad(UIContext &dc, const Bounds &screen) {
-	if (!g_show || !g_inUse) {
+	if (!g_show || !PadInUse()) {
 		return;
 	}
 	const PadState pad = PadNow();

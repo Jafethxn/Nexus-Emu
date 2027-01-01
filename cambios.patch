@@ -1115,6 +1115,48 @@ index e4e61d0..f961946 100644
  	std::string saveStatePrefix_;
  	double createdTime_ = 0.0;
  };
+diff --git a/UI/RetroAchievementScreens.cpp b/UI/RetroAchievementScreens.cpp
+index 5af06a4..4918f61 100644
+--- a/UI/RetroAchievementScreens.cpp
++++ b/UI/RetroAchievementScreens.cpp
+@@ -641,13 +641,17 @@ void RenderAchievement(UIContext &dc, const rc_client_achievement_t *achievement
+ 	float iconSpace = bounds.h - padding * 2.0f;
+ 	dc.Flush();
+ 	dc.RebindTexture();
++	if (style != AchievementRenderStyle::LISTED) {
++		// On-screen notification. The shadow goes outside the bounds, so it can't be clipped to them.
++		dc.Begin();
++		dc.DrawRectDropShadow(bounds, 12.0f, 0.7f * alpha);
++		dc.Flush();
++	}
+ 	dc.PushScissor(bounds);
+ 
+ 	dc.Begin();
+ 
+ 	if (style != AchievementRenderStyle::LISTED) {
+-		// On-screen notification.
+-		dc.DrawRectDropShadow(bounds, 12.0f, 0.7f * alpha);
+ 		dc.FillRoundRect(background, bounds, dc.GetTheme().choiceRoundRadius * 0.75f);
+ 	} else {
+ 		dc.FillRoundRect(background, bounds, dc.GetTheme().choiceRoundRadius * 0.75f);
+@@ -689,7 +693,7 @@ void RenderAchievement(UIContext &dc, const rc_client_achievement_t *achievement
+ 
+ 		dc.DrawTextRectSqueeze(*GetTextStyle(dc, UI::TextSize::Small), DeNull(achievement->description), bounds.Inset(iconSpace + 12.0f, 39.0f, padding, padding), fgColor, ALIGN_TOPLEFT);
+ 
+-		dc.DrawTextRect(*GetTextStyle(dc, UI::TextSize::Small), badge, bounds, fgColor, ALIGN_TOPRIGHT);
++		dc.DrawTextRect(*GetTextStyle(dc, UI::TextSize::Small), badge, bounds.Inset(0.0f, 4.0f, 14.0f, 0.0f), fgColor, ALIGN_TOPRIGHT);
+ 
+ 		if (style == AchievementRenderStyle::LISTED && strlen(achievement->measured_progress) > 0) {
+ 			dc.DrawTextRect(*GetTextStyle(dc, UI::TextSize::Normal), achievement->measured_progress, bounds.Inset(iconSpace + 12.0f, padding, padding + 100.0f, padding), fgColor, ALIGN_VCENTER | ALIGN_RIGHT);
+@@ -699,7 +703,7 @@ void RenderAchievement(UIContext &dc, const rc_client_achievement_t *achievement
+ 		snprintf(temp, sizeof(temp), "%d", achievement->points);
+ 
+ 		// The points number to the right.
+-		dc.DrawTextRect(*GetTextStyle(dc, UI::TextSize::Big), temp, bounds.Expand(-5.0f, -5.0f), fgColor, ALIGN_RIGHT | (badge.empty() ? ALIGN_VCENTER : ALIGN_BOTTOMRIGHT));
++		dc.DrawTextRect(*GetTextStyle(dc, UI::TextSize::Big), temp, bounds.Inset(5.0f, 5.0f, 14.0f, 5.0f), fgColor, ALIGN_RIGHT | (badge.empty() ? ALIGN_VCENTER : ALIGN_BOTTOMRIGHT));
+ 
+ 		dc.Flush();
+ 		break;
 diff --git a/UI/TouchControlLayoutScreen.cpp b/UI/TouchControlLayoutScreen.cpp
 index ad2e0f3..f84cbad 100644
 --- a/UI/TouchControlLayoutScreen.cpp
@@ -1232,7 +1274,7 @@ index 706f9a6..ed1eed4 100644
  		// The setting is hidden, so don't act on a value left over from before.
  		return UIInterfaceOrientationMaskAll;
 diff --git a/ios/Controls.mm b/ios/Controls.mm
-index 14b525c..6aefdc0 100644
+index 14b525c..bc045d8 100644
 --- a/ios/Controls.mm
 +++ b/ios/Controls.mm
 @@ -11,8 +11,33 @@
@@ -1297,7 +1339,7 @@ index 14b525c..6aefdc0 100644
  	trigger.valueChangedHandler = ^(GCControllerButtonInput *button, float value, BOOL pressed) {
  		analogTriggerPressed(axis, value);
  	};
-@@ -61,22 +93,95 @@ static void bindStick(GCControllerDirectionPad *stick, InputAxis xAxis, InputAxi
+@@ -61,22 +93,136 @@ static void bindStick(GCControllerDirectionPad *stick, InputAxis xAxis, InputAxi
  	if (stick == nil) {
  		return;
  	}
@@ -1354,6 +1396,9 @@ index 14b525c..6aefdc0 100644
 +	[_link invalidate];
 +	_link = nil;
 +	[self rumble:0.0f];
++	for (int i = 0; i < Nexus::EXTRA_PADS; i++) {
++		Nexus::SetExtraPad(i, Nexus::PadState());
++	}
 +#if !PPSSPP_PLATFORM(TVOS)
 +	[_engine stopWithCompletionHandler:nil];
 +	_engine = nil;
@@ -1361,7 +1406,45 @@ index 14b525c..6aefdc0 100644
 +	_controller = nil;
 +}
 +
++// Los mandos de los demás jugadores. Se leen enteros en cada fotograma, sin pasar por los menús.
++- (void)readOthers {
++	int index = 0;
++	for (GCController *controller in [GCController controllers]) {
++		GCExtendedGamepad *pad = controller.extendedGamepad;
++		if (controller == _controller || pad == nil || index >= Nexus::EXTRA_PADS) {
++			continue;
++		}
++		if (pad.buttonMenu.preferredSystemGestureState != GCSystemGestureStateDisabled) {
++			for (GCControllerElement *element in controller.physicalInputProfile.allElements) {
++				element.preferredSystemGestureState = GCSystemGestureStateDisabled;
++			}
++		}
++		Nexus::PadState state;
++		state.name = [controller.vendorName ?: @"Gamepad" UTF8String];
++		// En el orden de PadState.
++		GCControllerButtonInput *const buttons[16] = {
++			pad.buttonA, pad.buttonB, pad.buttonX, pad.buttonY, pad.leftShoulder, pad.rightShoulder, pad.leftTrigger, pad.rightTrigger,
++			pad.buttonOptions, pad.buttonMenu, pad.leftThumbstickButton, pad.rightThumbstickButton, pad.dpad.up, pad.dpad.down, pad.dpad.left, pad.dpad.right,
++		};
++		for (int i = 0; i < 16; i++) {
++			const bool trigger = i == 6 || i == 7;
++			if (trigger ? buttons[i].value > 0.35f : (bool)buttons[i].pressed) {
++				state.buttons |= 1u << i;
++			}
++		}
++		state.axes[0] = pad.leftThumbstick.xAxis.value;
++		state.axes[1] = -pad.leftThumbstick.yAxis.value;
++		state.axes[2] = pad.rightThumbstick.xAxis.value;
++		state.axes[3] = -pad.rightThumbstick.yAxis.value;
++		Nexus::SetExtraPad(index++, state);
++	}
++	for (; index < Nexus::EXTRA_PADS; index++) {
++		Nexus::SetExtraPad(index, Nexus::PadState());
++	}
++}
++
 +- (void)read {
++	[self readOthers];
 +	for (const NexusButton &button : g_buttons) {
 +		controllerButtonPressed(button.input.pressed, button.key);
 +	}
@@ -1403,7 +1486,7 @@ index 14b525c..6aefdc0 100644
  // Newer iOS versions (17.4+) also have GCInputDirectionalDpad as a name for it.
  static GCControllerDirectionPad *findDpad(GCPhysicalInputProfile *profile) {
  	GCControllerDirectionPad *dpad = profile.dpads[GCInputDirectionPad];
-@@ -108,6 +213,28 @@ bool InitController(GCController *controller) {
+@@ -108,6 +254,28 @@ bool InitController(GCController *controller) {
  	const std::string controllerName = [controller.vendorName ?: @"Gamepad" UTF8String];
  	KeyMap::NotifyPadConnected(DEVICE_ID_PAD_0, controllerName);
  
@@ -1432,7 +1515,7 @@ index 14b525c..6aefdc0 100644
  	if (extendedProfile != nil) {
  		bindButton(extendedProfile.buttonA, NKCODE_BUTTON_2); // Cross
  		bindButton(extendedProfile.buttonB, NKCODE_BUTTON_3); // Circle
-@@ -158,7 +285,15 @@ void ShutdownController(GCController *controller) {
+@@ -158,7 +326,15 @@ void ShutdownController(GCController *controller) {
  	for (GCControllerElement* element in controller.physicalInputProfile.allElements) {
  		element.preferredSystemGestureState = GCSystemGestureStateEnabled;
  	}
@@ -1448,7 +1531,7 @@ index 14b525c..6aefdc0 100644
  	KeyMap::NotifyPadDisconnected(DEVICE_ID_PAD_0);
  }
  
-@@ -180,6 +315,8 @@ void ReleaseControllerInputs() {
+@@ -180,6 +356,8 @@ void ReleaseControllerInputs() {
  		NKCODE_BUTTON_START,
  		NKCODE_HOME
  	};

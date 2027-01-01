@@ -27,6 +27,15 @@ bool PadKey(const KeyInput &key);
 void PadAxis(const AxisInput &axis);
 PadState PadNow();
 
+// Los mandos de los demás jugadores, del 0 al 2. Sin nombre, no hay.
+constexpr int EXTRA_PADS = 3;
+void SetExtraPad(int index, const PadState &pad);
+PadState ExtraPad(int index);
+int PadCount();  // Con el primero.
+// Uno juega con la pantalla y los demás con mando: los botones de la pantalla no se esconden.
+void PadShare(bool share);
+bool PadShared();
+
 // Se está jugando con el mando: los botones de la pantalla sobran. Al tocarla, vuelven.
 bool PadInUse();
 void PadStartGame();  // Con un mando conectado, se empieza con él.

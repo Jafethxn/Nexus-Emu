@@ -302,6 +302,16 @@ static void RunTest() {
 				PadConnected("DualSense");
 			}
 			NativeKey(KeyInput(DEVICE_ID_PAD_0, (InputKeyCode)atoi(part[2].c_str()), part[1] == "pad" ? KeyInputFlags::DOWN : KeyInputFlags::UP));
+		} else if (part[1] == "two") {
+			// two:botones:x:y, el segundo mando. Sin nada, se va.
+			PadState pad;
+			if (part.size() > 2 && !part[2].empty()) {
+				pad.name = "Xbox";
+				pad.buttons = (uint32_t)atoi(part[2].c_str());
+				pad.axes[0] = part.size() > 3 ? (float)atof(part[3].c_str()) : 0.0f;
+				pad.axes[1] = part.size() > 4 ? (float)atof(part[4].c_str()) : 0.0f;
+			}
+			SetExtraPad(0, pad);
 		} else if (part[1] == "padname") {
 			PadConnected(part[2]);
 		} else if (part[1] == "axis") {
@@ -501,6 +511,12 @@ static json::JsonGet ProfileTouch(json::JsonReader &reader, const std::string &p
 	return own ? own : ProfileConsole(reader, profile, "touch", console);
 }
 
+// Los botones, en el orden estándar que usa el menú. L2 y R2 son gatillos y no se cambian.
+static const InputKeyCode codes[16] = {
+	NKCODE_BUTTON_2, NKCODE_BUTTON_3, NKCODE_BUTTON_4, NKCODE_BUTTON_1, NKCODE_BUTTON_L1, NKCODE_BUTTON_R1, NKCODE_UNKNOWN, NKCODE_UNKNOWN,
+	NKCODE_BUTTON_SELECT, NKCODE_BUTTON_START, NKCODE_BUTTON_THUMBL, NKCODE_BUTTON_THUMBR, NKCODE_DPAD_UP, NKCODE_DPAD_DOWN, NKCODE_DPAD_LEFT, NKCODE_DPAD_RIGHT,
+};
+
 // Los botones del mando que ha cambiado este perfil en esta consola.
 static void ApplyRemap(const std::string &profile, const char *console) {
 	const std::string state = GetState();
@@ -508,11 +524,6 @@ static void ApplyRemap(const std::string &profile, const char *console) {
 	if (!reader.ok()) {
 		return;
 	}
-	// Los botones, en el orden estándar que usa el menú. L2 y R2 son gatillos y no se cambian.
-	static const InputKeyCode codes[16] = {
-		NKCODE_BUTTON_2, NKCODE_BUTTON_3, NKCODE_BUTTON_4, NKCODE_BUTTON_1, NKCODE_BUTTON_L1, NKCODE_BUTTON_R1, NKCODE_UNKNOWN, NKCODE_UNKNOWN,
-		NKCODE_BUTTON_SELECT, NKCODE_BUTTON_START, NKCODE_BUTTON_THUMBL, NKCODE_BUTTON_THUMBR, NKCODE_DPAD_UP, NKCODE_DPAD_DOWN, NKCODE_DPAD_LEFT, NKCODE_DPAD_RIGHT,
-	};
 	std::map<int, InputKeyCode> remap;
 	const json::JsonGet map = ProfileConsole(reader, profile, "map", console);
 	for (int target = 0; map && target < 16; target++) {
@@ -523,6 +534,21 @@ static void ApplyRemap(const std::string &profile, const char *console) {
 	}
 	std::lock_guard<std::mutex> guard(g_lock);
 	g_remap = remap;
+}
+
+uint32_t RemapPad(uint32_t buttons) {
+	std::lock_guard<std::mutex> guard(g_lock);
+	uint32_t out = 0;
+	for (int i = 0; i < 16; i++) {
+		if (!(buttons & (1u << i))) {
+			continue;
+		}
+		const auto iter = g_remap.find(codes[i]);
+		const InputKeyCode code = iter == g_remap.end() ? codes[i] : iter->second;
+		const InputKeyCode *found = std::find(codes, codes + 16, code);
+		out |= 1u << (codes[i] == NKCODE_UNKNOWN || found == codes + 16 ? i : (int)(found - codes));
+	}
+	return out;
 }
 
 void RemapKey(KeyInput *key) {
@@ -1656,6 +1682,7 @@ void PSPTouchEdited(const TouchControlConfig &config) {
 static void ApplyPSPMods(const std::string &gameId, const Path &game, const std::string &code);
 static CoreSettings CoreSettingsFor(const System *system, const char *console, const Path &game, const std::string &profile, std::string gameId) {
 	CoreSettings core;
+	const std::string playersKey = gameId;
 	if (WiiMode(system) >= 0) {
 		// wii: { m: { juego: cómo se coge el mando }, t: { manera: si gira con el iPhone } }
 		int mode = DefaultWiiMode(NintendoDiscOf(game).code);
@@ -1729,6 +1756,9 @@ static CoreSettings CoreSettingsFor(const System *system, const char *console, c
 		if (const json::JsonGet sys = root.getDict("sys")) {
 			core.resume = sys.getBoolOr("resume", true);
 			core.rotate = sys.getBoolOr("rot", true);
+		}
+		if (const json::JsonGet players = ProfileConsole(reader, profile, "jug", "g")) {
+			core.players = std::clamp(players.getInt(playersKey.c_str(), 1), 1, MaxPlayers(system));
 		}
 		touch = ProfileTouch(reader, profile, console, gameId);
 	}
