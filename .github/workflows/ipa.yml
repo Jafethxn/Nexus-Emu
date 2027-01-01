@@ -71,19 +71,21 @@ jobs:
           fi
           [ "$(cat "$MOTOR_WII/clave" 2>/dev/null)" = "$clave" ] && echo "Ya estaba compilado" || echo "::warning::El motor de Wii se compila entero"
 
-      - name: Compilar
+      # Lo más largo va primero y se guarda en cuanto está: si el Mac se cae después, no hay que repetirlo.
+      - name: Compilar el motor de Wii
         if: steps.turno.outputs.mio == 'si'
-        run: ./compilar.sh
+        continue-on-error: true
+        run: ./motor-wii.sh
 
       - name: Guardar el motor de Wii
-        if: always() && steps.turno.outputs.mio == 'si' && steps.wii.outputs.cache-hit != 'true' && hashFiles('Frameworks/dolphin_libretro.dylib') != ''
+        if: steps.turno.outputs.mio == 'si' && steps.wii.outputs.cache-hit != 'true' && hashFiles('Frameworks/dolphin_libretro.dylib') != ''
         uses: actions/cache/save@v4
         with:
           path: ${{ github.workspace }}/motor-wii-guardado
           key: motor-wii-${{ hashFiles('motores/iridia.patch', 'motor-wii.sh') }}
 
       - name: Dejar el motor de Wii en Releases
-        if: always() && steps.turno.outputs.mio == 'si' && hashFiles('Frameworks/dolphin_libretro.dylib') != ''
+        if: steps.turno.outputs.mio == 'si' && hashFiles('Frameworks/dolphin_libretro.dylib') != ''
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -93,6 +95,10 @@ jobs:
             --title "Motor de Wii (piezas)" --notes "El motor de Wii ya compilado, para que las siguientes versiones tarden menos. No es la app."
           gh release view motor-wii --json assets --jq '.assets[].name' | grep -q "$clave" && exit 0
           tar czf "$RUNNER_TEMP/$clave.tar.gz" -C "$MOTOR_WII" . && gh release upload motor-wii "$RUNNER_TEMP/$clave.tar.gz"
+
+      - name: Compilar
+        if: steps.turno.outputs.mio == 'si'
+        run: ./compilar.sh
 
       - name: Poner la IPA en Releases
         if: steps.turno.outputs.mio == 'si'
