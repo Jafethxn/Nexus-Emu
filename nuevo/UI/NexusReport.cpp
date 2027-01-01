@@ -35,13 +35,23 @@ static std::atomic<bool> g_handling;
 static const int g_signals[] = { SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGFPE, SIGTRAP, SIGSYS };
 static struct sigaction g_old[7];
 
-static int MemoryMB() {
+int MemoryMB() {
 #if PPSSPP_PLATFORM(IOS)
 	task_vm_info_data_t info;
 	mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
 	if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) {
 		return (int)(info.phys_footprint >> 20);
 	}
+#endif
+#if PPSSPP_PLATFORM(LINUX)
+	long pages = 0;
+	if (FILE *file = fopen("/proc/self/statm", "r")) {
+		if (fscanf(file, "%*s %ld", &pages) != 1) {
+			pages = 0;
+		}
+		fclose(file);
+	}
+	return (int)(pages >> 8);
 #endif
 	return 0;
 }

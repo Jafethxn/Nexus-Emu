@@ -866,6 +866,12 @@ private:
 			info.data = rom.data();
 			info.size = rom.size();
 		}
+		if (wii) {
+			// De fábrica, Dolphin enchufa un mando de GameCube que aquí no lleva nadie, y el juego lo cuenta como un jugador más.
+			const Path config = Path(saveDir_) / "Dolphin" / "Config";
+			File::CreateFullPath(config);
+			File::WriteStringToFile(true, "[Core]\nSIDevice0 = 0\nSIDevice1 = 0\nSIDevice2 = 0\nSIDevice3 = 0\n", config / "Dolphin.ini");
+		}
 		if (!api_->retro_load_game(&info)) {
 			SetError(ps1 ? "Este disco no se puede abrir. Si es un .cue, su .bin tiene que estar también en la biblioteca." : "Este juego no se puede abrir. Puede que el archivo esté incompleto.");
 			api_->retro_deinit();
@@ -1354,9 +1360,8 @@ protected:
 			DrawTouch(dc);
 		}
 		const FontStyle &font = dc.GetTheme().uiFont;
-		if (settings_.showFps) {
-			dc.DrawTextShadow(font, std::to_string(core_.fps) + " FPS", screen.x + (Portrait() ? 12.0f : screen.w * 0.24f), screen.y + 8.0f + (Portrait() ? SafeTop() : 0.0f), 0xFFFFFFFF);
-		}
+		const float top = Portrait() ? SafeTop() : 0.0f;
+		DrawHud(dc, Bounds(screen.x, screen.y + top, screen.w, screen.h - top), core_.fps);
 		if (time_now_d() < noticeUntil_) {
 			dc.DrawTextShadow(font, notice_, screen.centerX(), screen.y2() - 40.0f, 0xFFFFFFFF, ALIGN_CENTER);
 		}
@@ -1584,7 +1589,6 @@ private:
 		settings_.scanlines = now.scanlines;
 		settings_.aspect = now.aspect;
 		settings_.crop = now.crop;
-		settings_.showFps = now.showFps;
 		settings_.touchOpacity = now.touchOpacity;
 		settings_.touchSize = now.touchSize;
 		settings_.padStick = now.padStick;

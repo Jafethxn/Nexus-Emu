@@ -13,6 +13,8 @@ const demoCols=()=>{for(const p of S.pr)for(const k of['Para viajes','Con amigos
 // Antes los botones eran los mismos para todos los perfiles. Cada uno empieza con una copia de aquello.
 // Antes todos los juegos de Wii iban con Nunchuk: eso ya no cuenta como elegido, y ahora manda la lista de cada juego.
 let MIG=0;
+// Dónde va el contador, en el orden de HudPlace.
+const HUD=['Arriba izquierda','Arriba derecha','Esquina izquierda','Esquina derecha','Abajo izquierda','Abajo centro','Abajo derecha'];
 const norm=()=>{const c=o=>JSON.parse(JSON.stringify(o));for(const p of S.pr){p.touch??=c(S.touch||{});p.map??=S.map&&Object.keys(S.map).length?Object.fromEntries(['psp','ps1','nes','snes','gb','gba','nds'].map(k=>[k,c(S.map)])):{}}for(const p of S.pr){p.touchg??={};p.jug??={g:{}};p.wii??={};p.wii.m??={};p.wii.t??={};if(!p.wii.v){p.wii.v=1;for(const k in p.wii.m)if(p.wii.m[k]===2)delete p.wii.m[k];delete p.wii.t.wii;delete p.wii.t.wiiv;MIG=1}}delete S.touch;delete S.map;S.mods??={};demoCols()};
 try{const o=JSON.parse(localStorage.nexus1);if(o&&o.pr)S={...S,...o}}catch{}norm();if(MIG)setTimeout(()=>save(),1200);
 let saveT;const save=()=>{clearTimeout(saveT);saveT=setTimeout(()=>{const j=JSON.stringify(S);try{localStorage.nexus1=j}catch{}host({t:'state',data:j})},150)};
@@ -30,27 +32,32 @@ const media=k=>{const m=urls[k];return m?(m.v?`<video src="${m.u}" autoplay loop
 let fileCb;const pick=(accept,cb)=>{const f=$('#file');f.multiple=false;f.accept=accept;f.value='';fileCb=cb;f.click()};
 $('#file').onchange=e=>{const f=e.target.files[0];if(!f)return;if(!fileCb){const fs=[...e.target.files];e.target.multiple=false;return demoAdd(fs)}if(!e.target.accept.startsWith('audio')&&!/^(image|video)\//.test(f.type))return toast('Ese archivo no es una imagen ni un video');if(f.size>60e6)return toast('Pesa demasiado. Elige uno de menos de 60 MB');fileCb(f)};
 /* ---------- Sonido ---------- */
-let ac;const tone=(f,t=0,d=.08,v=.05,type='sine')=>{if(!S.snd)return;try{ac??=new (window.AudioContext||webkitAudioContext)();if(ac.state==='suspended')ac.resume();const o=ac.createOscillator(),g=ac.createGain(),a=ac.currentTime+t;o.type=type;o.frequency.value=f;g.gain.setValueAtTime(0,a);g.gain.linearRampToValueAtTime(v*S.uiv/60,a+.012);g.gain.exponentialRampToValueAtTime(.0001,a+d);o.connect(g).connect(ac.destination);o.start(a);o.stop(a+d+.02)}catch{}};
+let ac;const tone=(f,t=0,d=.08,v=.05,type='sine')=>{if(!S.snd)return;try{ac??=new (window.AudioContext||webkitAudioContext)();if(ac.state!=='running')ac.resume()?.catch?.(()=>{});const o=ac.createOscillator(),g=ac.createGain(),a=ac.currentTime+t;o.type=type;o.frequency.value=f;g.gain.setValueAtTime(0,a);g.gain.linearRampToValueAtTime(v*S.uiv/60,a+.012);g.gain.exponentialRampToValueAtTime(.0001,a+d);o.connect(g).connect(ac.destination);o.start(a);o.stop(a+d+.02)}catch{}};
 // La canción del menú, una por perfil. En el iPhone el volumen de <audio> no se puede tocar, así que pasa por WebAudio.
 let song,songGain,songOn=true,songKey='';
 const songVol=()=>(me().look.mv??50)/100;
 // La de serie es original de Nexus Emu. Se repite de 1 a 65 s, donde encaja consigo misma, sin corte. Al jugar se suelta su memoria.
-let amb=null,ambGain,ambWant=false,ambBusy=false;
+let amb=null,ambGain,ambWant=false,ambBusy=false,ambTry=0;
 const ramp=(g,v,d)=>{const t=ac.currentTime;g.gain.cancelScheduledValues(t);g.gain.setValueAtTime(g.gain.value,t);g.gain.linearRampToValueAtTime(v,t+d)};
 const ambOff=()=>{ambWant=false;if(!amb)return;ramp(ambGain,0,.4);amb.stop(ac.currentTime+.5);amb=null};
-const ambOn=async()=>{ambWant=true;try{ac??=new (window.AudioContext||webkitAudioContext)();if(ac.state==='suspended')ac.resume();if(amb)return ramp(ambGain,songVol(),.4);if(ambBusy)return;ambBusy=true;
+const ambOn=async()=>{ambWant=true;try{ac??=new (window.AudioContext||webkitAudioContext)();if(ac.state!=='running')ac.resume()?.catch?.(()=>{});if(amb)return ramp(ambGain,songVol(),.4);if(ambBusy)return;ambBusy=true;const go=ambTry,was=ac;try{
  const buf=await ac.decodeAudioData(await(await fetch('ambiente.m4a')).arrayBuffer());
- if(ambWant){amb=ac.createBufferSource();amb.buffer=buf;amb.loop=true;amb.loopStart=1;amb.loopEnd=65;ambGain=ac.createGain();ambGain.gain.value=0;amb.connect(ambGain).connect(ac.destination);amb.start(0,1);ramp(ambGain,songVol(),2.5)}}catch{}ambBusy=false};
+ if(go!==ambTry||was!==ac)return;if(ambWant){amb=ac.createBufferSource();amb.buffer=buf;amb.loop=true;amb.loopStart=1;amb.loopEnd=65;ambGain=ac.createGain();ambGain.gain.value=0;amb.connect(ambGain).connect(ac.destination);amb.start(0,1);ramp(ambGain,songVol(),2.5)}}finally{if(go===ambTry)ambBusy=false}}catch{}};
 const music=()=>{const m=urls['mus:'+S.cur],want=m&&songOn&&!document.hidden&&$('#intro').hidden&&songVol()>0;
  const base=!m&&me().look.amb!==false&&songOn&&!document.hidden&&$('#intro').hidden&&songVol()>0;base?ambOn():ambOff();
  if(!want){song?.pause();if(!m&&song){song.removeAttribute('src');songKey=''}return}
  if(!song){song=new Audio();song.loop=true;song.onerror=()=>{if(songKey)toast('Esa canción no se puede abrir. Prueba con un .mp3 o un .m4a')};
   try{ac??=new (window.AudioContext||webkitAudioContext)();songGain=ac.createGain();ac.createMediaElementSource(song).connect(songGain).connect(ac.destination)}catch{songGain=null}}
  if(songKey!==m.u){songKey=m.u;song.src=m.u}
- if(ac?.state==='suspended')ac.resume();
+ if(ac&&ac.state!=='running')ac.resume()?.catch?.(()=>{});
  if(songGain){const t=ac.currentTime;songGain.gain.cancelScheduledValues(t);songGain.gain.setValueAtTime(songGain.gain.value,t);songGain.gain.linearRampToValueAtTime(songVol(),t+.4)}else song.volume=songVol();
  if(song.paused)song.play().catch(()=>{})};
-document.addEventListener('visibilitychange',music);document.addEventListener('pointerdown',()=>{if(ac?.state==='suspended'||(song?song.paused:!amb))music()});
+// Al volver a la app. iOS deja el sonido «interrumpido» y los vídeos parados, y a veces el sonido ya no revive: entonces se hace otro.
+const revive=()=>{const old=ac;ac=null;amb=null;ambGain=null;ambTry++;ambBusy=false;if(song){song.onerror=null;song.pause();song.removeAttribute('src');song=null;songGain=null;songKey=''}old?.close?.()?.catch?.(()=>{});music()};
+let wakeT=[];const wakeUp=()=>{if(document.hidden)return;for(const t of wakeT)clearTimeout(t);const films=()=>{if(songOn)document.querySelectorAll('video').forEach(x=>{if(x.paused)x.play().catch(()=>{})})};
+ ac?.resume()?.catch?.(()=>{});music();films();Glass.wake();let at=ac?.currentTime;
+ wakeT=[300,1100,2500].map((ms,i)=>setTimeout(()=>{films();if(!ac){music();return}if(ac.state==='running'&&ac.currentTime>at){if(song&&song.paused)music();return}if(i)revive();else{ac.resume()?.catch?.(()=>{});music()}at=ac?.currentTime??0},ms))};
+document.addEventListener('visibilitychange',()=>{music();wakeUp()});addEventListener('pageshow',wakeUp);document.addEventListener('pointerdown',()=>{if(ac&&ac.state!=='running'||(song?song.paused:!amb))music()});
 new MutationObserver(music).observe($('#intro'),{attributes:true,attributeFilter:['hidden']});
 const tick=()=>tone(620,0,.05,.025),okS=()=>{tone(520);tone(780,.07,.12)},chime=()=>[[196,.3,1.6],[293.7,.7,1.5],[392,1.1,1.4],[587.3,1.5,1.5],[784,1.75,1.6]].forEach(([f,t,d])=>tone(f,t,d,.05,'triangle'));
 let toastT;const toast=(m,ms=Math.max(2600,m.length*70))=>{const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toastT);if(ms<1e6)toastT=setTimeout(()=>t.classList.remove('on'),ms)};
@@ -105,13 +112,13 @@ const fit=i=>{const c=i.closest('.card'),g=c&&list[+c.dataset.i];if(!g||!i.natur
 const cover=g=>{const st=`<span class="strip" style="background:${CON[g.c].c}">${CON[g.c].n}</span>`,t=esc(g.t),m=media('cv:'+g.id),a=!m&&urls['auto:'+g.id];if(m)return st+`<span class="art full">${m}</span>`;if(a)return st+`<span class="art full"><img src="${a.u}" alt="" onload="fit(this)"></span>`;if(g.icon&&!g.a)return st+`<span class="art full" style="background-image:url('${g.art}'),url('${g.icon}')"><b>${t}</b></span>`;return st+`<span class="art" style="--tc:${g.tc||'#fff'};background-image:${pic(g).replace(/"/g,"'")}"><b>${t}</b></span>`};
 const thumb=g=>{const m=urls['cv:'+g.id]||urls['auto:'+g.id];return m&&!m.v?`url('${m.u}')`:pic(g).replace(/"/g,"'")};
 /* ---------- Pestañas y carrusel ---------- */
-let games=NATIVE?[]:GAMES,tab='fav',col=null,list=[],sel=0,nin='';   // nin: la consola elegida en la pestaña Nintendo, o todas
+let games=NATIVE?[]:GAMES,tab='all',col=null,list=[],sel=0,nin='';   // nin: la consola elegida en la pestaña Nintendo, o todas
 const tabOf=c=>NIN.includes(c)?'nin':c;
-const TABS=[['fav','Favoritos','star'],['col','Colecciones','col'],['psp','PSP','psp'],['ps1','PS1','ps1'],['nin','NINTENDO','nin'],['set','Ajustes','gear']];
+const TABS=[['all','Todos','home'],['fav','Favoritos','star'],['col','Colecciones','col'],['psp','PSP','psp'],['ps1','PS1','ps1'],['nin','NINTENDO','nin'],['set','Ajustes','gear']];
 const drawTabs=()=>{const on=$('#set').hidden?tab:'set';$('#tabs').innerHTML=TABS.map(([k,n,i])=>`<button data-tab="${k}" class="${CON[k]||k==='nin'?'con':k==='set'?'':'solo'}" ${k===on?'aria-current="page"':''} aria-label="${CON[k]?.n||n}">${media('tab:'+k)||I(i)+`<span>${n}</span>`}</button>`).join('');
  const a=$('#tabs [aria-current]'),t=$('#tabs');if(a)t.scrollLeft=a.offsetLeft-t.offsetLeft-(t.clientWidth-a.clientWidth)/2;$('#me').innerHTML=av(me());$('#me').ariaLabel='Perfil: '+me().name};
 const fill=(keep)=>{const p=me(),id=keep&&list[sel]?.id;$('#cols').innerHTML='';
- if(tab==='fav')list=games.filter(g=>p.fav.includes(g.id));else if(CON[tab])list=games.filter(g=>g.c===tab);else if(tab==='nin'){if(!NIN.includes(nin))nin='';list=games.filter(g=>nin?g.c===nin:NIN.includes(g.c));$('#cols').innerHTML=['',...NIN].map(c=>`<button class="chip" data-nin="${c}" aria-pressed="${c===nin}">${c?CON[c].n:'Todas'}</button>`).join('')}
+ if(tab==='all')list=[...games];else if(tab==='fav')list=games.filter(g=>p.fav.includes(g.id));else if(CON[tab])list=games.filter(g=>g.c===tab);else if(tab==='nin'){if(!NIN.includes(nin))nin='';list=games.filter(g=>nin?g.c===nin:NIN.includes(g.c));$('#cols').innerHTML=['',...NIN].map(c=>`<button class="chip" data-nin="${c}" aria-pressed="${c===nin}">${c?CON[c].n:'Todas'}</button>`).join('')}
  else{const ks=Object.keys(p.cols);if(!ks.includes(col))col=ks[0]||null;list=col?games.filter(g=>p.cols[col].includes(g.id)):[];$('#cols').innerHTML=ks.map(k=>`<button class="chip" data-col="${esc(k)}" aria-pressed="${k===col}">${esc(k)}</button>`).join('')+`<button class="chip" data-newcol>${I('plus')}Nueva</button>`+(col?`<button class="chip" data-delcol>${I('bin')}Borrar</button>`:'')}
  $('#car').innerHTML=list.map((g,i)=>`<button class="card" data-i="${i}" style="--r:${ratio(g)}" aria-label="${esc(g.t)}, ${CON[g.c].n}"><span class="cov">${cover(g)}</span></button>`).join('');
  $('#empty').innerHTML=list.length?'':(!games.length?'<b style="font-size:1.3em;color:var(--ink)">Aún no hay juegos</b>Añade el tuyo y Nexus Emu detecta de qué consola es.':tab==='fav'?'Aún no tienes favoritos. Entra en una consola y pulsa Favorito en un juego.':tab==='col'?(col?'Esta colección está vacía. Añade juegos desde el botón Menú de cada juego.':'Crea una colección para agrupar tus juegos.'):'Aún no hay juegos de '+(CON[tab]?.n||CON[nin]?.n||'Nintendo')+'.')+(tab==='col'?'':`<button class="pill go" data-add>${I('plus')}Añadir juego</button>`);
@@ -194,6 +201,7 @@ window.Nexus={setBattery:bat,busy:m=>toast(m,1e9),touch(j){const o=JSON.parse(j)
  setLibrary(j){const o=JSON.parse(j),old=new Set(games.map(g=>g.id));files=o.files||[];crash=o.crash||'';cont=o.cont||{};const was=modLib;modLib=o.mods||{};if(modFor)for(const f of modLib[modFor]?.p||[])if(!was[modFor]?.p.includes(f)&&!modsOf(modFor).p.includes(f)){modsOf(modFor).p.push(f);save()}games=o.games.map(g=>({...g,t:g.t.includes('_')?g.t.replace(/_+/g,' ').replace(/\s*[([][^)\]]*[)\]]/g,'').trim()||g.t:g.t,gb:size(g.bytes),icon:g.pic?'icono/'+encodeURIComponent(g.id):'',art:'fondo/'+encodeURIComponent(g.id)})).sort((a,b)=>a.t.localeCompare(b.t,'es'));for(const p of S.pr)p.saves=Object.fromEntries(Object.entries(o.saves[p.id]||{}).map(([k,t])=>[k,ago(t)]));const no=!me().fav.some(f=>games.some(g=>g.id===f));if(no&&tab==='fav'&&games.length){tab=tabOf(games[0].c);drawTabs()}fill(true);hints();if(!$('#set').hidden)drawSet();findCaps();
   if(modFor&&$('#dlg').open&&$('#mods'))modsDlg();
   if(fresh!=null){const n=games.filter(g=>!old.has(g.id)),e=fresh;fresh=null;if(n.length){if($('#dlg').open)close();nin='';setTab(tabOf(n[0].c));go(list.findIndex(g=>g.id===n[0].id),true);toast(e||(n.length>1?n.length+' juegos añadidos':'Añadido a '+CON[n[0].c].n))}else toast(e||'No se encontró ningún juego en ese archivo')}},
+ wake:wakeUp,
  visible(v){songOn=v;music();document.querySelectorAll('video').forEach(x=>v?x.play().catch(()=>{}):x.pause());root.classList.toggle('away',!v)},
  start(){boot()}};
 /* ---------- Animación de entrada ---------- */

@@ -14,6 +14,7 @@ void ReportPlaying(const std::string &game);  // Vacío: ya no se juega a nada.
 void ReportTick();                            // De vez en cuando, para apuntar la memoria.
 void ReportLog(const char *line);             // Lo último que dice el motor.
 std::string ReportText();
+int MemoryMB();                               // Lo que ocupa la app ahora. 0 si no se sabe.
 
 // Un punto guardado que bloquea el juego se recuerda, para avisar antes de volver a cargarlo.
 void PointLoaded(const std::string &key);  // El juego sigue desde ese punto.

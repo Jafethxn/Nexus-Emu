@@ -56,7 +56,6 @@ struct CoreSettings {
 	bool smooth = true;      // Suavizado al ampliar.
 	bool scanlines = false;  // El filtro CRT.
 	int aspect = 0;          // 0 original, 1 estirada, 2 completa.
-	bool showFps = false;
 	bool resume = true;      // Guardar un punto al salir.
 	int point = 0;           // Desde cuál seguir. -1: desde el principio.
 	bool crop = true;        // Quitar los bordes negros del propio juego.

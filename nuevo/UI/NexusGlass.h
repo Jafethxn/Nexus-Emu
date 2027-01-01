@@ -32,4 +32,10 @@ float ShapeRatio(int shape);
 // body es el botón, sin la sombra.
 void DrawArt(UIContext &dc, int art, bool pressed, const Bounds &body, uint32_t color);
 
+// El contador de fotogramas y de memoria, juntos en un mismo fondo: de cristal, o liso con los botones clásicos.
+enum HudPlace { HUD_TOP_LEFT, HUD_TOP_RIGHT, HUD_CORNER_LEFT, HUD_CORNER_RIGHT, HUD_BOTTOM_LEFT, HUD_BOTTOM, HUD_BOTTOM_RIGHT, HUD_PLACES };
+void SetHud(bool fps, bool ram, int place);
+bool HudOn();
+void DrawHud(UIContext &dc, const Bounds &screen, int fps);
+
 }  // namespace Nexus

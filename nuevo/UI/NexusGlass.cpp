@@ -2,12 +2,17 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <string>
 #include <vector>
 
 #include "Common/Render/AtlasGen.h"
 #include "Common/Render/DrawBuffer.h"
 #include "Common/UI/Context.h"
+#include "Common/TimeUtil.h"
+#include "Common/UI/View.h"
 #include "UI/NexusGlass.h"
+#include "UI/NexusPad.h"
+#include "UI/NexusReport.h"
 
 namespace Nexus {
 
@@ -169,6 +174,100 @@ void DrawArt(UIContext &dc, int art, bool pressed, const Bounds &body, uint32_t 
 	const Art &a = g_art[art];
 	const float mx = MARGIN * body.w / a.w, my = MARGIN * body.h / a.h;
 	dc.Draw()->DrawImageStretch(ImageID(a.names[pressed]), body.x - mx, body.y - my, body.x2() + mx, body.y2() + my, color);
+}
+
+static std::atomic<bool> g_hudFps, g_hudRam;
+static std::atomic<int> g_hudPlace;
+
+void SetHud(bool fps, bool ram, int place) {
+	g_hudFps = fps;
+	g_hudRam = ram;
+	g_hudPlace = std::clamp(place, 0, HUD_PLACES - 1);
+}
+bool HudOn() { return g_hudFps || g_hudRam; }
+
+void DrawHud(UIContext &dc, const Bounds &screen, int fps) {
+	if (!HudOn()) {
+		return;
+	}
+	// La memoria se mira dos veces por segundo: más a menudo no se puede leer.
+	static double last = 0.0;
+	static int memory = 0;
+	const double now = time_now_d();
+	if (now - last > 0.5 || now < last) {
+		last = now;
+		memory = MemoryMB();
+	}
+	struct Part { std::string number, unit; float numberW = 0.0f, width = 0.0f; };
+	std::vector<Part> parts;
+	if (g_hudFps) {
+		parts.push_back({ std::to_string(fps), "FPS" });
+	}
+	if (g_hudRam) {
+		char text[32];
+		snprintf(text, sizeof(text), memory >= 1000 ? "%.2f" : "%.0f", memory >= 1000 ? memory / 1024.0f : (float)memory);
+		parts.push_back({ text, memory >= 1000 ? "GB RAM" : "MB RAM" });
+	}
+	const FontStyle &font = dc.GetTheme().uiFont;
+	const float h = 30.0f, side = 15.0f, gap = 4.0f, between = 23.0f, small = 0.62f, big = 0.82f;
+	float width = side * 2.0f + between * (parts.size() - 1);
+	for (Part &part : parts) {
+		// Con ceros, para que el fondo no cambie de tamaño a cada momento.
+		float w = 0.0f, ih = 0.0f;
+		std::string wide = part.number;
+		for (char &c : wide) {
+			c = c == '.' ? '.' : '0';
+		}
+		dc.MeasureText(font, big, big, wide, &part.numberW, &ih);
+		dc.MeasureText(font, small, small, part.unit, &w, &ih);
+		part.width = part.numberW + gap + w;
+		width += part.width;
+	}
+	const bool portrait = screen.h > screen.w * 1.1f;
+	const float edge = 12.0f, in = portrait ? edge : screen.w * 0.24f;
+	float x = screen.x + edge, y = screen.y + 8.0f;
+	switch ((int)g_hudPlace) {
+	case HUD_TOP_LEFT: x = screen.x + in; break;
+	case HUD_TOP_RIGHT: x = screen.x2() - in - width; break;
+	case HUD_CORNER_RIGHT: x = screen.x2() - edge - width; break;
+	case HUD_BOTTOM_LEFT: x = screen.x + in; y = screen.y2() - h - 8.0f; break;
+	case HUD_BOTTOM: x = screen.centerX() - width * 0.5f; y = screen.y2() - h - 8.0f; break;
+	case HUD_BOTTOM_RIGHT: x = screen.x2() - in - width; y = screen.y2() - h - 8.0f; break;
+	default: break;
+	}
+	// Arriba en el centro está el botón del menú, o el dibujo del mando, que es más ancho.
+	const float middle = PadInUse() ? 166.0f : 38.0f;
+	if (!portrait && g_hudPlace == HUD_TOP_LEFT) {
+		x = std::max(screen.x + edge, std::min(x, screen.centerX() - middle - width));
+	} else if (!portrait && g_hudPlace == HUD_TOP_RIGHT) {
+		x = std::min(screen.x2() - edge - width, std::max(x, screen.centerX() + middle));
+	}
+	const Bounds body(x, y, width, h);
+	dc.Flush();
+	dc.Begin();
+	if (g_glass) {
+		const float scale = h / g_art[ART_PILL].h, m = MARGIN * scale;
+		// Un poco de sombra debajo: los números se tienen que leer en los juegos claros.
+		dc.FillRoundRect(UI::Drawable(0x50000000), body.Inset(1.0f, 1.0f, 1.0f, 1.0f), h * 0.5f - 1.0f);
+		dc.Draw()->DrawImage4Grid(ImageID(g_art[ART_PILL].names[0]), body.x - m, body.y - m, body.x2() + m, body.y2() + m, 0xFFFFFFFF, scale);
+	} else {
+		dc.FillRoundRect(UI::Drawable(0xB8141414), body, 8.0f);
+	}
+	float at = body.x + side;
+	for (size_t i = 0; i < parts.size(); i++) {
+		if (i) {
+			const float line = at + between * 0.5f;
+			dc.FillRect(UI::Drawable(0x50FFFFFF), Bounds(line - 0.5f, body.y + 8.0f, 1.0f, h - 16.0f));
+			at += between;
+		}
+		dc.SetFontScale(big, big);
+		dc.DrawText(font, parts[i].number, at + parts[i].numberW, body.centerY(), 0xFFFFFFFF, ALIGN_RIGHT | ALIGN_VCENTER);
+		dc.SetFontScale(small, small);
+		dc.DrawText(font, parts[i].unit, at + parts[i].numberW + gap, body.centerY() + 1.5f, 0xC0FFFFFF, ALIGN_LEFT | ALIGN_VCENTER);
+		at += parts[i].width;
+	}
+	dc.SetFontScale(1.0f, 1.0f);
+	dc.Flush();
 }
 
 }  // namespace Nexus

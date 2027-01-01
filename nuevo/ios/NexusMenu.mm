@@ -86,7 +86,12 @@ static std::string FromJS(id value) {
 		// iOS cierra las apps que dibujan con OpenGL sin estar delante, así que el juego para antes de irse.
 		NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
 		[center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *) { Nexus::CoreSleep(true); }];
-		[center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *) { Nexus::CoreSleep(false); }];
+		[center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *) {
+			Nexus::CoreSleep(false);
+			[[NSNotificationCenter defaultCenter] postNotificationName:@"NexusWake" object:nil];
+		}];
+		// La página no siempre se entera de que se ha vuelto: el Centro de control o una llamada no la esconden.
+		[center addObserver:self selector:@selector(wake) name:@"NexusWake" object:nil];
 	}
 	_web.frame = controller.view.bounds;
 	[controller.view addSubview:_web];
@@ -168,6 +173,10 @@ static std::string FromJS(id value) {
 	_padButtons = pad.buttons;
 	memcpy(_padAxes, axes, sizeof(axes));
 	[self run:[NSString stringWithFormat:@"Nexus.pad(%@,%u,[%.1f,%.1f,%.1f,%.1f])", [self literal:ToNS(pad.name)], pad.buttons, axes[0], axes[1], axes[2], axes[3]]];
+}
+
+- (void)wake {
+	[self run:@"Nexus.wake()"];
 }
 
 - (void)run:(NSString *)script {

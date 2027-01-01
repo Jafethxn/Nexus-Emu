@@ -646,6 +646,10 @@ static int DefaultWiiMode(const std::string &code) {
 	return classic.count(game) ? WII_CLASSIC : sideways.count(game) ? WII_SIDEWAYS : upright.count(game) ? WII_UPRIGHT : WII_NUNCHUK;
 }
 
+static void ApplyHud(const json::JsonGet &g) {
+	SetHud(g.getBoolOr("fps", false), g.getBoolOr("ram", false), g.getInt("hud", 0));
+}
+
 // El idioma en el que se pide que salgan los juegos. Si no se ha elegido, el del iPhone.
 static std::string GameLanguage(const json::JsonGet &root) {
 	const json::JsonGet sys = root.getDict("sys");
@@ -1746,7 +1750,7 @@ static CoreSettings CoreSettingsFor(const System *system, const char *console, c
 			core.scanlines = filter == "CRT";
 			const std::string aspect = g.getStringOr("asp", "Original");
 			core.aspect = aspect == "Estirada" ? 1 : aspect == "Completa" ? 2 : 0;
-			core.showFps = g.getBoolOr("fps", false);
+			ApplyHud(g);
 			core.crop = g.getBoolOr("crop", true);
 			SetGlassButtons(strcmp(g.getStringOr("btn", "Cristal"), "Clásico") != 0);
 		}
@@ -1829,7 +1833,8 @@ static void ApplySettings(const std::string &profile, const std::string &gameId)
 		g_Config.bAutoFrameSkip = false;
 		g_Config.iFrameSkip = g.getBoolOr("skip", false) ? 1 : 0;
 		g_Config.bVSync = g.getBoolOr("smooth", true);
-		g_Config.iShowStatusFlags = g.getBoolOr("fps", false) ? (int)ShowStatusFlags::FPS_COUNTER : 0;
+		ApplyHud(g);
+		g_Config.iShowStatusFlags = HudOn() ? (int)ShowStatusFlags::FPS_COUNTER : 0;
 	}
 	if (const json::JsonGet a = root.getDict("a")) {
 		g_Config.bEnableSound = !a.getBoolOr("mute", false);
